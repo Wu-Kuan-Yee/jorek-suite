@@ -239,6 +239,25 @@ class SourceCompatibilityTests(unittest.TestCase):
             jorek._apply_find_z_surface_newton_fix(root)
             self.assertEqual(source_file.read_text(encoding="utf-8"), patched)
 
+
+    def test_z_surface_newton_fix_matches_pinned_jorek_source_checkout_when_available(self) -> None:
+        upstream = Path("/tmp/jorek-base/grids/grid_utils/find_Z_surface.f90")
+        if not upstream.is_file():
+            self.skipTest("pinned JOREK source checkout not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "grids" / "grid_utils" / "find_Z_surface.f90"
+            target.parent.mkdir(parents=True)
+            target.write_text(upstream.read_text(encoding="utf-8"), encoding="utf-8")
+            jorek._apply_find_z_surface_newton_fix(root)
+            patched = target.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_Z_SURFACE_NEWTON_FIX_V1", patched)
+            self.assertIn("delta_t = 0.d0", patched)
+            self.assertIn(
+                "if (abs(delta_t) .le. 0.25d0) t = t + delta_t",
+                patched)
+            self.assertIn("find_Z_surface found no intersection", patched)
+
     def test_source_compatibility_revision_invalidates_variant_source_cache(self) -> None:
         spec = jorek.VariantSpec(
             name="model600-all",
