@@ -733,6 +733,9 @@ def _apply_find_z_surface_newton_fix(source: Path) -> None:
     marker = "! JOREK_SUITE_Z_SURFACE_NEWTON_FIX_V1"
     if marker in text:
         return
+    if ("delta_t = 0.d0" in text and
+            "if (abs(delta_t) .le. 0.25d0) t = t + delta_t" in text):
+        return
 
     old = (
         "      if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\n"
