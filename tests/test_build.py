@@ -218,9 +218,9 @@ class SourceCompatibilityTests(unittest.TestCase):
                 "implicit none\n"
                 "integer :: i, i_find, j_surf\n"
                 "real*8 :: Z_find, delta_t, dZZg1_dt, ZZg1\n"
-                "if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\n"
+                "      if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\n"
                 "\n"
-                "if (delta_t .le. 0.25) t = t + delta_t\n"
+                "      if (delta_t .le. 0.25) t = t + delta_t\n"
                 "return\n"
                 "end subroutine find_Z_surface\n",
                 encoding="utf-8",
