@@ -206,6 +206,39 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertEqual(patched.count("if (i_find .lt. 1) then"), 8)
             self.assertEqual(patched.count("call MPI_ABORT(MPI_COMM_WORLD, 1, ierr_abort)"), 13)
 
+
+    def test_z_surface_newton_step_is_initialised_and_bounded_symmetrically(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            grid_dir = root / "grids" / "grid_utils"
+            grid_dir.mkdir(parents=True)
+            source_file = grid_dir / "find_Z_surface.f90"
+            source_file.write_text(
+                "subroutine find_Z_surface(node_list,element_list,surface_list,j_surf,Z_find,i_elm_find,s_find,t_find,st_find,i_find)\\n"
+                "implicit none\\n"
+                "integer :: i, i_find, j_surf\\n"
+                "real*8 :: Z_find, delta_t, dZZg1_dt, ZZg1\\n"
+                "if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\\n"
+                "\\n"
+                "if (delta_t .le. 0.25) t = t + delta_t\\n"
+                "return\\n"
+                "end subroutine find_Z_surface\\n",
+                encoding="utf-8",
+            )
+
+            jorek._apply_find_z_surface_newton_fix(root)
+            patched = source_file.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_Z_SURFACE_NEWTON_FIX_V1", patched)
+            self.assertIn("delta_t = 0.d0", patched)
+            self.assertIn(
+                "if (abs(delta_t) .le. 0.25d0) t = t + delta_t",
+                patched)
+            self.assertNotIn("if (delta_t .le. 0.25)", patched)
+            self.assertIn("find_Z_surface found no intersection", patched)
+
+            jorek._apply_find_z_surface_newton_fix(root)
+            self.assertEqual(source_file.read_text(encoding="utf-8"), patched)
+
     def test_source_compatibility_revision_invalidates_variant_source_cache(self) -> None:
         spec = jorek.VariantSpec(
             name="model600-all",
