@@ -214,15 +214,15 @@ class SourceCompatibilityTests(unittest.TestCase):
             grid_dir.mkdir(parents=True)
             source_file = grid_dir / "find_Z_surface.f90"
             source_file.write_text(
-                "subroutine find_Z_surface(node_list,element_list,surface_list,j_surf,Z_find,i_elm_find,s_find,t_find,st_find,i_find)\\n"
-                "implicit none\\n"
-                "integer :: i, i_find, j_surf\\n"
-                "real*8 :: Z_find, delta_t, dZZg1_dt, ZZg1\\n"
-                "if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\\n"
-                "\\n"
-                "if (delta_t .le. 0.25) t = t + delta_t\\n"
-                "return\\n"
-                "end subroutine find_Z_surface\\n",
+                "subroutine find_Z_surface(node_list,element_list,surface_list,j_surf,Z_find,i_elm_find,s_find,t_find,st_find,i_find)\n"
+                "implicit none\n"
+                "integer :: i, i_find, j_surf\n"
+                "real*8 :: Z_find, delta_t, dZZg1_dt, ZZg1\n"
+                "if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\n"
+                "\n"
+                "if (delta_t .le. 0.25) t = t + delta_t\n"
+                "return\n"
+                "end subroutine find_Z_surface\n",
                 encoding="utf-8",
             )
 
