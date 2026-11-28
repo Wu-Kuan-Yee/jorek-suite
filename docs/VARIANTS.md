@@ -98,6 +98,30 @@ missing crossing, alter the equilibrium, or make an invalid X-point geometry
 physically acceptable. The input boundary mode and the equilibrium still
 require independent validation.
 
+### Z-surface intersection Newton correction
+
+The pinned `grids/grid_utils/find_Z_surface.f90` had an asymmetric Newton-step
+test: it accepted any negative correction satisfying `delta_t <= 0.25`, but
+rejected positive corrections larger than `0.25`. It also used `delta_t`
+without initialising it when the local Z derivative was zero. This differs
+from the symmetric bounded correction already used by `find_R_surface` and
+can discard a valid horizontal-surface crossing when the cubic initial
+estimate needs refinement.
+
+The staged-source compatibility patch now initialises `delta_t` to zero and
+accepts the correction only when `abs(delta_t) <= 0.25`. If a Z-surface search
+still returns no intersections, it prints the surface index, requested Z, and
+number of curve pieces to make the failure diagnosable.
+
+For the current EAST #116188 Stage-1 log, `xcase=2, j=47` enters the
+upper-single-null inner-side branch, which calls `find_Z_surface` on surface
+`n_flux + n_open + n_outer + n_inner` (index 64 for the current deck). This
+identifies the exact search routine on the failing path. The source correction
+is a targeted numerical fix, but it is not considered runtime-validated until
+a clean Stage-1 rerun completes X-point grid construction and passes the
+equilibrium checks.
+
+
 ## Hard-coded parameters
 
 The following parameters are rewritten in `models/mod_settings.f90`:
