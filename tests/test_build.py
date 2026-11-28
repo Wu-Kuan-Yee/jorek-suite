@@ -155,21 +155,21 @@ class SourceCompatibilityTests(unittest.TestCase):
             grid_dir.mkdir(parents=True)
             source_file = grid_dir / "define_new_grid_points.f90"
             source_file.write_text(
-                "subroutine define_new_grid_points(node_list, element_list, flux_list, xcase, n_grids, stpts, sigmas, nwpts)\\n"
-                "use equil_info\\n"
-                "implicit none\\n"
-                "integer :: i, j, k, m, i_elm_find(8), i_find\\n"
-                "do j=1,n_tht\\n\\n"
-                "  if (nwpts%Z_sep(j) .le. ES%Z_axis) then\\n"
-                "    call find_theta_surface(node_list,element_list,flux_list,1,theta,ra,za,i_elm_find,s_find,t_find,i_find)\\n"
-                "    if(i_find .eq. 0) return\\n"
-                "    call interp_RZ(node_list,element_list,i_elm_find(1),s_find(1),t_find(1),a,b,c,d,e,f,g,h,i)\\n"
-                "    if (ZZg1 .gt. ES%Z_xpoint(2)) then\\n"
-                "      call interp_RZ(node_list,element_list,i_elm_find(2),s_find(2),t_find(2),a,b,c,d,e,f,g,h,i)\\n"
-                "    endif\\n"
-                "  endif\\n"
-                "enddo\\n"
-                "end subroutine define_new_grid_points\\n",
+                "subroutine define_new_grid_points(node_list, element_list, flux_list, xcase, n_grids, stpts, sigmas, nwpts)\n"
+                "use equil_info\n"
+                "implicit none\n"
+                "integer :: i, j, k, m, i_elm_find(8), i_find\n"
+                "do j=1,n_tht\n\n"
+                "  if (nwpts%Z_sep(j) .le. ES%Z_axis) then\n"
+                "    call find_theta_surface(node_list,element_list,flux_list,1,theta,ra,za,i_elm_find,s_find,t_find,i_find)\n"
+                "    if(i_find .eq. 0) return\n"
+                "    call interp_RZ(node_list,element_list,i_elm_find(1),s_find(1),t_find(1),a,b,c,d,e,f,g,h,i)\n"
+                "    if (ZZg1 .gt. ES%Z_xpoint(2)) then\n"
+                "      call interp_RZ(node_list,element_list,i_elm_find(2),s_find(2),t_find(2),a,b,c,d,e,f,g,h,i)\n"
+                "    endif\n"
+                "  endif\n"
+                "enddo\n"
+                "end subroutine define_new_grid_points\n",
                 encoding="utf-8",
             )
             spec = jorek.VariantSpec(

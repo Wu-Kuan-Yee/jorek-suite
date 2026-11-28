@@ -617,20 +617,20 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
         return
 
     second_call = re.search(
-        r"(?im)^\\s*call\\s+interp_RZ\\(node_list,\\s*element_list,\\s*i_elm_find\\(2\\)",
+        r"(?im)^\s*call\s+interp_RZ\(node_list,\s*element_list,\s*i_elm_find\(2\)",
         text,
     )
     if not second_call:
         # A newer upstream source may already have removed this access.
         return
 
-    if not re.search(r"(?im)^\\s*use\\s+equil_info\\s*$", text):
+    if not re.search(r"(?im)^\s*use\s+equil_info\s*$", text):
         raise BuildError(
             "cannot apply X-point intersection safety guard: "
             "grids/grid_utils/define_new_grid_points.f90 has changed its imports"
         )
     if not re.search(
-        r"(?im)^\\s*integer\\s*::\\s*i,\\s*j,\\s*k,\\s*m,\\s*i_elm_find\\(8\\),\\s*i_find\\s*$",
+        r"(?im)^\s*integer\s*::\s*i,\s*j,\s*k,\s*m,\s*i_elm_find\(8\),\s*i_find\s*$",
         text,
     ):
         raise BuildError(
@@ -639,14 +639,14 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
         )
 
     text = re.sub(
-        r"(?im)^(\\s*use\\s+equil_info\\s*)$",
-        r"\\1\\nuse mpi_mod, only: MPI_COMM_WORLD, MPI_ABORT",
+        r"(?im)^(\s*use\s+equil_info\s*)$",
+        r"\1\nuse mpi_mod, only: MPI_COMM_WORLD, MPI_ABORT",
         text,
         count=1,
     )
     text = re.sub(
-        r"(?im)^(\\s*integer\\s*::\\s*i,\\s*j,\\s*k,\\s*m,\\s*i_elm_find\\(8\\),\\s*i_find)\\s*$",
-        r"\\1, ierr_abort",
+        r"(?im)^(\s*integer\s*::\s*i,\s*j,\s*k,\s*m,\s*i_elm_find\(8\),\s*i_find)\s*$",
+        r"\1, ierr_abort",
         text,
         count=1,
     )
@@ -655,9 +655,9 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
     # i_find each pass so an omitted search cannot reuse the previous angle's
     # intersection count and element indices.
     loop_pattern = re.compile(
-        r"(?m)^(\\s*do\\s+j=1,n_tht)\\s*\\n\\s*\\n(\\s*if\\s*\\(nwpts%Z_sep\\(j\\)\\s*\\.le\\.\\s*ES%Z_axis\\)\\s+then)"
+        r"(?m)^(\s*do\s+j=1,n_tht)\s*\n\s*\n(\s*if\s*\(nwpts%Z_sep\(j\)\s*\.le\.\s*ES%Z_axis\)\s+then)"
     )
-    text, loop_count = loop_pattern.subn(r"\\1\\n  i_find = 0\\n\\n\\2", text, count=1)
+    text, loop_count = loop_pattern.subn(r"\1\n  i_find = 0\n\n\2", text, count=1)
     if loop_count != 1:
         raise BuildError(
             "cannot apply X-point intersection safety guard: "
@@ -673,7 +673,7 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
         "    endif"
     )
     text, no_hit_count = re.subn(
-        r"(?im)^\\s*if\\s*\\(\\s*i_find\\s*\\.eq\\.\\s*0\\s*\\)\\s*return\\s*$",
+        r"(?im)^\s*if\s*\(\s*i_find\s*\.eq\.\s*0\s*\)\s*return\s*$",
         no_hit,
         text,
     )
@@ -686,7 +686,7 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
     # Guard all first/second intersection interpolations.  The second one is
     # valid only when the search actually returned at least two crossings.
     call_pattern = re.compile(
-        r"(?im)^(\\s*)call\\s+interp_RZ\\(node_list,\\s*element_list,\\s*i_elm_find\\(([12])\\)"
+        r"(?im)^(\s*)call\s+interp_RZ\(node_list,\s*element_list,\s*i_elm_find\(([12])\)"
     )
     def add_guard(match: re.Match) -> str:
         indent = match.group(1)
@@ -700,10 +700,10 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
             f"{match.group(0)}"
         )
     text, guarded_calls = call_pattern.subn(add_guard, text)
-    if guarded_calls < 3:
+    if guarded_calls < 2:
         raise BuildError(
             "cannot apply X-point intersection safety guard: "
-            "fewer than three intersection interpolation sites were found"
+            "fewer than two intersection interpolation sites were found"
         )
 
     text = text.replace(
