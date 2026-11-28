@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 2
+SOURCE_COMPATIBILITY_REVISION = 3
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -573,6 +573,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
         # dummy argument consistently; all calls are positional.
         if "VAR_t" in text:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
+    _apply_xpoint_intersection_guards(source)
     if spec.model == "306":
         path = source / "matrix" / "construct_matrix_mod.f90"
         text = read_text(path)
@@ -593,6 +594,125 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
             if marker in text:
                 text = text.replace(marker, marker + declaration, 1)
                 write_text(path, text)
+
+
+
+
+def _apply_xpoint_intersection_guards(source: Path) -> None:
+    """Fail cleanly when X-point grid construction requests a missing crossing.
+
+    Upstream define_new_grid_points can index i_elm_find(2) after finding only
+    one intersection, and its later Z-surface path can use element 1 without
+    checking that any intersection was found.  Guard every such interpolation
+    and abort the MPI job with a useful diagnostic instead of dereferencing an
+    uninitialised element index.  This does not repair a bad equilibrium; it
+    makes the geometry failure explicit and reproducible.
+    """
+    path = source / "grids" / "grid_utils" / "define_new_grid_points.f90"
+    if not path.is_file():
+        return
+    text = read_text(path)
+    marker = "! JOREK_SUITE_XPOINT_INTERSECTION_GUARD_V1"
+    if marker in text:
+        return
+
+    second_call = re.search(
+        r"(?im)^\\s*call\\s+interp_RZ\\(node_list,\\s*element_list,\\s*i_elm_find\\(2\\)",
+        text,
+    )
+    if not second_call:
+        # A newer upstream source may already have removed this access.
+        return
+
+    if not re.search(r"(?im)^\\s*use\\s+equil_info\\s*$", text):
+        raise BuildError(
+            "cannot apply X-point intersection safety guard: "
+            "grids/grid_utils/define_new_grid_points.f90 has changed its imports"
+        )
+    if not re.search(
+        r"(?im)^\\s*integer\\s*::\\s*i,\\s*j,\\s*k,\\s*m,\\s*i_elm_find\\(8\\),\\s*i_find\\s*$",
+        text,
+    ):
+        raise BuildError(
+            "cannot apply X-point intersection safety guard: "
+            "the local integer declaration in define_new_grid_points.f90 has changed"
+        )
+
+    text = re.sub(
+        r"(?im)^(\\s*use\\s+equil_info\\s*)$",
+        r"\\1\\nuse mpi_mod, only: MPI_COMM_WORLD, MPI_ABORT",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"(?im)^(\\s*integer\\s*::\\s*i,\\s*j,\\s*k,\\s*m,\\s*i_elm_find\\(8\\),\\s*i_find)\\s*$",
+        r"\\1, ierr_abort",
+        text,
+        count=1,
+    )
+
+    # This loop has conditional find_Z_surface/find_theta_surface calls. Reset
+    # i_find each pass so an omitted search cannot reuse the previous angle's
+    # intersection count and element indices.
+    loop_pattern = re.compile(
+        r"(?m)^(\\s*do\\s+j=1,n_tht)\\s*\\n\\s*\\n(\\s*if\\s*\\(nwpts%Z_sep\\(j\\)\\s*\\.le\\.\\s*ES%Z_axis\\)\\s+then)"
+    )
+    text, loop_count = loop_pattern.subn(r"\\1\\n  i_find = 0\\n\\n\\2", text, count=1)
+    if loop_count != 1:
+        raise BuildError(
+            "cannot apply X-point intersection safety guard: "
+            "the Z-separatrix loop in define_new_grid_points.f90 has changed"
+        )
+
+    # The old early return leaves a partially filled nwpts structure. Abort
+    # collectively instead; only rank zero constructs this grid.
+    no_hit = (
+        "if (i_find .lt. 1) then\n"
+        "      write(*,*) 'ERROR: X-point grid found no surface intersection; xcase,j=', xcase, j\n"
+        "      call MPI_ABORT(MPI_COMM_WORLD, 1, ierr_abort)\n"
+        "    endif"
+    )
+    text, no_hit_count = re.subn(
+        r"(?im)^\\s*if\\s*\\(\\s*i_find\\s*\\.eq\\.\\s*0\\s*\\)\\s*return\\s*$",
+        no_hit,
+        text,
+    )
+    if no_hit_count < 1:
+        raise BuildError(
+            "cannot apply X-point intersection safety guard: "
+            "the original i_find==0 return was not found"
+        )
+
+    # Guard all first/second intersection interpolations.  The second one is
+    # valid only when the search actually returned at least two crossings.
+    call_pattern = re.compile(
+        r"(?im)^(\\s*)call\\s+interp_RZ\\(node_list,\\s*element_list,\\s*i_elm_find\\(([12])\\)"
+    )
+    def add_guard(match: re.Match) -> str:
+        indent = match.group(1)
+        required = int(match.group(2))
+        return (
+            f"{indent}if (i_find .lt. {required}) then\n"
+            f"{indent}  write(*,*) 'ERROR: X-point grid needs', {required}, "
+            f"'intersection(s); found', i_find, 'xcase,j=', xcase, j\n"
+            f"{indent}  call MPI_ABORT(MPI_COMM_WORLD, 1, ierr_abort)\n"
+            f"{indent}endif\n"
+            f"{match.group(0)}"
+        )
+    text, guarded_calls = call_pattern.subn(add_guard, text)
+    if guarded_calls < 3:
+        raise BuildError(
+            "cannot apply X-point intersection safety guard: "
+            "fewer than three intersection interpolation sites were found"
+        )
+
+    text = text.replace(
+        "subroutine define_new_grid_points(node_list, element_list, flux_list, xcase, n_grids, stpts, sigmas, nwpts)\n",
+        "subroutine define_new_grid_points(node_list, element_list, flux_list, xcase, n_grids, stpts, sigmas, nwpts)\n"
+        + marker + "\n",
+        1,
+    )
+    write_text(path, text)
 
 
 def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path:
