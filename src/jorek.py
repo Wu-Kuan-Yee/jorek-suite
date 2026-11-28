@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 3
+SOURCE_COMPATIBILITY_REVISION = 4
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -573,6 +573,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
         # dummy argument consistently; all calls are positional.
         if "VAR_t" in text:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
+    _apply_find_z_surface_newton_fix(source)
     _apply_xpoint_intersection_guards(source)
     if spec.model == "306":
         path = source / "matrix" / "construct_matrix_mod.f90"
@@ -712,6 +713,70 @@ def _apply_xpoint_intersection_guards(source: Path) -> None:
         + marker + "\n",
         1,
     )
+    write_text(path, text)
+
+
+def _apply_find_z_surface_newton_fix(source: Path) -> None:
+    """Correct the one-sided Newton-step limiter in Z-surface intersections.
+
+    The upstream find_Z_surface routine used delta_t <= 0.25 instead of
+    abs(delta_t) <= 0.25. This accepted arbitrarily large negative steps but
+    rejected positive steps of the same magnitude. It also left delta_t
+    undefined when the local Z derivative was zero. The asymmetry can make
+    an otherwise valid Z-surface crossing disappear from the intersection
+    list. Keep the correction bounded symmetrically and initialise it.
+    """
+    path = source / "grids" / "grid_utils" / "find_Z_surface.f90"
+    if not path.is_file():
+        return
+    text = read_text(path)
+    marker = "! JOREK_SUITE_Z_SURFACE_NEWTON_FIX_V1"
+    if marker in text:
+        return
+
+    old = (
+        "      if (dZZg1_dt .ne. 0.d0)  delta_t = - (ZZg1-Z_find) / (dZZg1_dt)\n"
+        "\n"
+        "      if (delta_t .le. 0.25) t = t + delta_t"
+    )
+    new = (
+        "      delta_t = 0.d0\n"
+        "      if (dZZg1_dt .ne. 0.d0) delta_t = - (ZZg1-Z_find) / dZZg1_dt\n"
+        "\n"
+        "      ! Bound the Newton correction symmetrically in either direction.\n"
+        "      if (abs(delta_t) .le. 0.25d0) t = t + delta_t"
+    )
+    if old not in text:
+        raise BuildError(
+            "cannot apply Z-surface Newton fix: "
+            "grids/grid_utils/find_Z_surface.f90 has changed"
+        )
+    text = text.replace(old, new, 1)
+
+    return_anchor = "return\nend subroutine find_Z_surface"
+    diagnostic = (
+        "if (i_find .eq. 0) then\n"
+        "  write(*,*) 'WARNING: find_Z_surface found no intersection; surface, Z, pieces=', &\n"
+        "       j_surf, Z_find, surface_list%flux_surfaces(j_surf)%n_pieces\n"
+        "endif\n\n"
+    )
+    if return_anchor not in text:
+        raise BuildError(
+            "cannot apply Z-surface Newton fix: "
+            "the find_Z_surface return anchor has changed"
+        )
+    text = text.replace(return_anchor, diagnostic + return_anchor, 1)
+
+    subroutine_anchor = (
+        "subroutine find_Z_surface(node_list,element_list,surface_list,j_surf,Z_find,"
+        "i_elm_find,s_find,t_find,st_find,i_find)\n"
+    )
+    if subroutine_anchor not in text:
+        raise BuildError(
+            "cannot apply Z-surface Newton fix: "
+            "the find_Z_surface declaration has changed"
+        )
+    text = text.replace(subroutine_anchor, subroutine_anchor + marker + "\n", 1)
     write_text(path, text)
 
 
