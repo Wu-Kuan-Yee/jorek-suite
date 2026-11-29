@@ -171,6 +171,8 @@ class Convert2VtkPatchTests(unittest.TestCase):
 
             jorek._apply_convert2vtk_copy_paths_fix(staged)
             self.assertEqual(converter.read_text(encoding="utf-8"), patched)
+            if os.name == "nt":
+                self.skipTest("Bash worker-directory integration is exercised on POSIX runners")
 
             subprocess.run(
                 [
@@ -234,6 +236,8 @@ class Convert2VtkPatchTests(unittest.TestCase):
             patched = converter.read_text(encoding="utf-8")
             self.assertIn(jorek.CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER, patched)
             self.assertIn('[ ! -s jorek_tmp.vtk ]', patched)
+            if os.name == "nt":
+                self.skipTest("Bash worker-directory integration is exercised on POSIX runners")
 
             result = subprocess.run(
                 [
