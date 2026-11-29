@@ -156,6 +156,44 @@ every embedded executable are checked with `verify_static`:
 Run `python3 build.py verify` on the final suite.  A violation is reported
 with the exact offending library; it is never silently ignored.
 
+## Downstream utility compatibility
+
+When a JOREK variant source tree is staged, the builder applies a small
+downstream fix to `util/convert2vtk.sh`. The fix parses actual Fortran
+namelist assignments whose names end in `_file`, including indexed entries
+such as `spi_plume_file(1)`, and ignores inline comments. This prevents words
+such as `n_spi` in a comment from being mistaken for a filename and avoids
+greedily selecting a different path mentioned later in a comment.
+
+The patch is applied only to the staged variant tree, not the user's original
+JOREK checkout. It is also applied to cached staged trees without invalidating
+or recompiling the Fortran objects.
+
+The same compatibility layer preserves subdirectories when copying relative
+input files into each converter thread's temporary working directory (for
+example, `profiles/spi_plume_116188_long.dat` remains under `profiles/`).
+Absolute input paths remain absolute and are not redundantly copied. The
+wrapper keeps the generated `vtk.nml` in each worker's current directory,
+where the diagnostic executable expects to find it. Before moving a conversion
+result, the wrapper now requires a non-empty
+`jorek_tmp.vtk`; this catches Fortran `STOP` paths that can return status zero
+without producing output and reports the original diagnostic log instead of
+a misleading `mv` error.
+
+## Initial equilibrium restart export
+
+The pinned JOREK source exports `jorek_equil_rz` from every MPI rank
+using the serial restart writer. Concurrent writes to the same file can
+cause HDF5 file-lock failures and invalid datasets. During source staging,
+the builder makes this export root-only and synchronizes the ranks
+before subsequent grid construction. Both HDF5 and binary restart
+formats are covered. This is single-writer I/O, not collective MPI-IO.
+
+The patch matches the known upstream source block, leaves other
+implementations unchanged, and does not modify the original checkout.
+The source compatibility revision is incremented so cached variants
+are restaged and the Fortran executable is rebuilt.
+
 ## Platforms
 
 | Platform | Status | Notes |
