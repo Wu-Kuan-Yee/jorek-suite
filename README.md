@@ -169,6 +169,15 @@ The patch is applied only to the staged variant tree, not the user's original
 JOREK checkout. It is also applied to cached staged trees without invalidating
 or recompiling the Fortran objects.
 
+The same compatibility layer preserves subdirectories when copying relative
+input files into each converter thread's temporary working directory (for
+example, `profiles/spi_plume_116188_long.dat` remains under `profiles/`).
+Absolute input paths remain absolute and are not redundantly copied. Before
+moving a conversion result, the wrapper now requires a non-empty
+`jorek_tmp.vtk`; this catches Fortran `STOP` paths that can return status zero
+without producing output and reports the original diagnostic log instead of
+a misleading `mv` error.
+
 ## Platforms
 
 | Platform | Status | Notes |
