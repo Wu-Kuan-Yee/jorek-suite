@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 2
+SOURCE_COMPATIBILITY_REVISION = 3
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -663,6 +663,39 @@ def _apply_convert2vtk_extra_files_fix(source: Path) -> None:
     _write_staged_text(helper_target, read_text(helper_source))
 
 
+
+def _apply_initial_equilibrium_export_fix(source: Path) -> None:
+    """Prevent concurrent serial writes of the initial R/Z restart file."""
+    path = source / "jorek2_main.f90"
+    if not path.is_file():
+        return
+
+    text = read_text(path)
+    old = (
+        "        if (.not. freeboundary) then\n"
+        "          fileout = 'jorek_equil_rz'\n"
+        "          call export_restart(node_list, element_list, fileout)\n"
+        "        end if"
+    )
+    new = (
+        "        if (.not. freeboundary) then\n"
+        "          ! Only the root rank owns the complete equilibrium state.\n"
+        "          if (my_id == 0) then\n"
+        "            fileout = 'jorek_equil_rz'\n"
+        "            call export_restart(node_list, element_list, fileout)\n"
+        "          end if\n"
+        "          call MPI_Barrier(MPI_COMM_WORLD,ierr)\n"
+        "        end if"
+    )
+    count = text.count(old)
+    if count == 0:
+        # Already patched or a different upstream implementation.
+        return
+    if count != 1:
+        raise BuildError("ambiguous initial equilibrium export in %s" % path)
+    _write_staged_text(path, text.replace(old, new, 1))
+
+
 def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path:
     destination = ensure_dir(destination)
     marker = destination / ".jorek-variant"
@@ -685,6 +718,7 @@ def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path
         shutil.copy2(source, target)
     patch_settings(destination, spec)
     _apply_source_compatibility_fixes(destination, spec)
+    _apply_initial_equilibrium_export_fix(destination)
     _apply_convert2vtk_extra_files_fix(destination)
     marker = destination / ".jorek-variant"
     marker.write_text(spec.build_key() + "\n", encoding="utf-8")

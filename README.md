@@ -169,6 +169,20 @@ The patch is applied only to the staged variant tree, not the user's original
 JOREK checkout. It is also applied to cached staged trees without invalidating
 or recompiling the Fortran objects.
 
+## Initial equilibrium restart export
+
+The pinned JOREK source exports `jorek_equil_rz` from every MPI rank
+using the serial restart writer. Concurrent writes to the same file can
+cause HDF5 file-lock failures and invalid datasets. During source staging,
+the builder makes this export root-only and synchronizes the ranks
+before subsequent grid construction. Both HDF5 and binary restart
+formats are covered. This is single-writer I/O, not collective MPI-IO.
+
+The patch matches the known upstream source block, leaves other
+implementations unchanged, and does not modify the original checkout.
+The source compatibility revision is incremented so cached variants
+are restaged and the Fortran executable is rebuilt.
+
 ## Platforms
 
 | Platform | Status | Notes |
