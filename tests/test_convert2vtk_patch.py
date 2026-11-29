@@ -100,6 +100,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
             source_converter = checkout / "util" / "convert2vtk.sh"
             staged_converter = destination / "util" / "convert2vtk.sh"
             source_converter.write_text(LEGACY_PARSER + "\n", encoding="utf-8")
+            os.chmod(source_converter, 0o755)
             os.link(source_converter, staged_converter)
 
             spec = jorek.VariantSpec(
@@ -123,6 +124,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
             self.assertNotEqual(
                 source_converter.stat().st_ino, staged_converter.stat().st_ino
             )
+            self.assertTrue(staged_converter.stat().st_mode & 0o111)
             self.assertTrue(
                 (destination / "util" / jorek.CONVERT2VTK_EXTRA_FILES_HELPER).is_file()
             )
