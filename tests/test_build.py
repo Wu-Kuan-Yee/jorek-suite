@@ -221,5 +221,120 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertNotEqual(original_key, spec.build_key())
 
 
+class Convert2VtkAdasPathTests(unittest.TestCase):
+    def test_adas_dir_compatibility_patch_is_applied_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            util = source / "util"
+            util.mkdir()
+            converter = util / "convert2vtk.sh"
+            converter.write_text(
+                "#!/bin/bash\n"
+                "SCRIPTDIR=script-dir\n"
+                "binary=/path/to/jorek2vtk\n"
+                "infile=/path/to/stage1.in\n"
+                "sourceDir=" + chr(96) + "readlink -f ." + chr(96) + "\n"
+                "copyfiles=\n"
+                "function do_convert () {\n"
+                "    $binary < \"$infile\" > ./log 2>&1\n"
+                "}\n"
+                "for i in " + chr(96) + "seq $nthreads" + chr(96) + "; do\n"
+                "  tmpdir[$i]=\"$local_tmp_dir/thread_$i\"\n"
+                "  mkdir -p " + chr(36) + "{tmpdir[$i]}\n"
+                "done\n",
+                encoding="utf-8",
+            )
+
+            jorek._apply_convert2vtk_adas_dir_fix(source)
+            patched = converter.read_text(encoding="utf-8")
+            helper = util / jorek.CONVERT2VTK_ADAS_DIR_HELPER
+
+            self.assertTrue(helper.is_file())
+            self.assertIn(jorek.CONVERT2VTK_ADAS_DIR_PATCH_MARKER, patched)
+            self.assertIn("awk -v mode=extract", patched)
+            self.assertIn('ln -s "$adas_source_dir" "$thread_dir/adas"', patched)
+            self.assertIn('replacement="./adas/"', patched)
+            self.assertIn('"$binary" < "$vtk_worker_infile"', patched)
+
+            jorek._apply_convert2vtk_adas_dir_fix(source)
+            self.assertEqual(converter.read_text(encoding="utf-8"), patched)
+
+    def test_adas_dir_helper_extracts_and_rewrites_long_paths(self) -> None:
+        import shutil
+        import subprocess
+
+        awk = shutil.which("awk")
+        if not awk:
+            self.skipTest("awk is not available")
+
+        helper = (
+            ROOT / "patches" / "jorek" / jorek.CONVERT2VTK_ADAS_DIR_HELPER
+        )
+        long_path = "/tmp/" + ("deep-component/" * 12) + "adas/"
+        self.assertGreater(len(long_path) + len("acd96_ne.dat"), 120)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            input_file = Path(temporary) / "stage1.in"
+            input_file.write_text(
+                "&params\n"
+                "  adas_dir = '" + long_path + "' ! keep this comment\n"
+                "  rho_file = 'profiles/rho.dat'\n"
+                "/\n",
+                encoding="utf-8",
+            )
+
+            extracted = subprocess.run(
+                [awk, "-v", "mode=extract", "-f", str(helper), str(input_file)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(extracted.stdout.strip(), long_path)
+
+            rewritten = subprocess.run(
+                [
+                    awk,
+                    "-v",
+                    "mode=rewrite",
+                    "-v",
+                    "replacement=./adas/",
+                    "-f",
+                    str(helper),
+                    str(input_file),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("adas_dir = './adas/' ! keep this comment", rewritten.stdout)
+            self.assertIn("rho_file = 'profiles/rho.dat'", rewritten.stdout)
+            self.assertLess(len("./adas/" + "acd96_ne.dat"), 120)
+
+    def test_adas_dir_helper_rejects_ambiguous_assignments(self) -> None:
+        import shutil
+        import subprocess
+
+        awk = shutil.which("awk")
+        if not awk:
+            self.skipTest("awk is not available")
+
+        helper = (
+            ROOT / "patches" / "jorek" / jorek.CONVERT2VTK_ADAS_DIR_HELPER
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            input_file = Path(temporary) / "duplicate.in"
+            input_file.write_text(
+                "adas_dir = './adas1/'\nadas_dir = './adas2/'\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [awk, "-v", "mode=extract", "-f", str(helper), str(input_file)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("at most one adas_dir", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

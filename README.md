@@ -180,6 +180,8 @@ result, the wrapper now requires a non-empty
 without producing output and reports the original diagnostic log instead of
 a misleading `mv` error.
 
+For models using OpenADAS, the wrapper also resolves the input `adas_dir` against the original run directory (or accepts an absolute path), creates an `adas/` symlink in each worker, and rewrites only that worker's private namelist copy to use `./adas/`. This keeps the path passed to JOREK's fixed-length OpenADAS filename buffer short even when the real ADAS directory has a long absolute path. The original input file and ADAS dataset are not modified or copied. This utility-only patch is reapplied to cached staged trees and does not trigger a Fortran rebuild.
+
 ## Initial equilibrium restart export
 
 The pinned JOREK source exports `jorek_equil_rz` from every MPI rank
