@@ -98,6 +98,10 @@ missing crossing, alter the equilibrium, or make an invalid X-point geometry
 physically acceptable. The input boundary mode and the equilibrium still
 require independent validation.
 
+### OpenADAS paths in VTK workers
+
+`adas_dir` names a directory rather than an individual `*_file`, so it is not part of the converter's ordinary extra-file list. For each worker, the staged `convert2vtk.sh` resolves this directory relative to the original run directory (or accepts an absolute path), creates a worker-local `adas/` symlink, and rewrites only the worker's private input copy to use `./adas/`. This avoids truncation in the upstream OpenADAS reader's 120-character local filename buffer while leaving the original namelist and ADAS data untouched. The fix is utility-script-only and is reapplied to cached staged source trees without recompiling Fortran objects.
+
 ## Hard-coded parameters
 
 The following parameters are rewritten in `models/mod_settings.f90`:

@@ -717,6 +717,8 @@ CONVERT2VTK_EXTRA_FILES_PATCH_MARKER = "# JOREK-SUITE PATCH: parse actual *_file
 CONVERT2VTK_EXTRA_FILES_HELPER = "jorek_suite_extra_files.awk"
 CONVERT2VTK_COPY_PATHS_PATCH_MARKER = "# JOREK-SUITE PATCH: preserve relative extra-file paths"
 CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER = "# JOREK-SUITE PATCH: verify VTK output before moving it"
+CONVERT2VTK_ADAS_DIR_PATCH_MARKER = "# JOREK-SUITE PATCH: stage ADAS data under a short worker-relative path"
+CONVERT2VTK_ADAS_DIR_HELPER = "jorek_suite_adas_dir.awk"
 
 
 def _write_staged_text(path: Path, content: str) -> None:
@@ -848,6 +850,101 @@ def _apply_convert2vtk_copy_paths_fix(source: Path) -> None:
         _write_staged_text(converter, text)
 
 
+
+def _apply_convert2vtk_adas_dir_fix(source: Path) -> None:
+    """Stage OpenADAS in each VTK worker and shorten its namelist path."""
+    converter = source / "util" / "convert2vtk.sh"
+    if not converter.is_file():
+        return
+
+    helper_source = (
+        Path(__file__).resolve().parent.parent
+        / "patches" / "jorek" / CONVERT2VTK_ADAS_DIR_HELPER
+    )
+    if not helper_source.is_file():
+        raise BuildError(
+            "JOREK OpenADAS path compatibility helper is missing: %s" % helper_source
+        )
+
+    helper_target = converter.parent / CONVERT2VTK_ADAS_DIR_HELPER
+    text = read_text(converter)
+
+    if CONVERT2VTK_ADAS_DIR_PATCH_MARKER not in text:
+        source_anchor = "sourceDir=" + chr(96) + "readlink -f ." + chr(96) + "\n"
+        if text.count(source_anchor) != 1:
+            raise BuildError(
+                "could not locate convert2vtk.sh source-directory setup in %s"
+                % converter
+            )
+        adas_setup = "\n".join([
+            "  " + CONVERT2VTK_ADAS_DIR_PATCH_MARKER,
+            'adas_dir_value=""',
+            'adas_source_dir=""',
+            'vtk_worker_infile="$infile"',
+            'if ! adas_dir_value=$(awk -v mode=extract -f "$SCRIPTDIR/%s" "$infile"); then'
+            % CONVERT2VTK_ADAS_DIR_HELPER,
+            '  echo "ERROR: could not parse adas_dir from $infile."',
+            "  exit 1",
+            "fi",
+            'if [ "$adas_dir_value" = "none" ]; then adas_dir_value=""; fi',
+            'if [ -n "$adas_dir_value" ]; then',
+            '  case "$adas_dir_value" in',
+            '    "~/"*) adas_dir_value="$HOME/$(printf "%s" "$adas_dir_value" | cut -c3-)" ;;',
+            '    "~") adas_dir_value="$HOME" ;;',
+            "  esac",
+            '  if [[ "$adas_dir_value" == /* ]]; then',
+            '    adas_source_dir=$(readlink -f "$adas_dir_value")',
+            "  else",
+            '    adas_source_dir=$(readlink -f "$sourceDir/$adas_dir_value")',
+            "  fi",
+            '  if [ -z "$adas_source_dir" ] || [ ! -d "$adas_source_dir" ]; then',
+            '    echo "ERROR: adas_dir does not resolve to an existing directory: $adas_dir_value"',
+            "    exit 1",
+            "  fi",
+            '  vtk_worker_infile="./jorek2vtk.in"',
+            "fi",
+        ])
+        text = text.replace(source_anchor, source_anchor + adas_setup + "\n", 1)
+
+        worker_anchor = (
+            "for i in " + chr(96) + "seq $nthreads" + chr(96) + "; do\n"
+            '  tmpdir[$i]="$local_tmp_dir/thread_$i"\n'
+            "  mkdir -p " + chr(36) + "{tmpdir[$i]}\n"
+            "done"
+        )
+        if text.count(worker_anchor) != 1:
+            raise BuildError(
+                "could not locate convert2vtk.sh worker-directory setup in %s"
+                % converter
+            )
+        worker_setup = (
+            "for i in " + chr(96) + "seq $nthreads" + chr(96) + "; do\n"
+            '  thread_dir="$local_tmp_dir/thread_$i"\n'
+            '  tmpdir[$i]="$thread_dir"\n'
+            '  mkdir -p "$thread_dir"\n'
+            '  if [ -n "$adas_source_dir" ]; then\n'
+            '    ln -s "$adas_source_dir" "$thread_dir/adas" || { echo "ERROR: cannot stage ADAS directory in $thread_dir"; cleanup 1; }\n'
+            '    awk -v mode=rewrite -v replacement="./adas/" -f "$SCRIPTDIR/%s" "$infile" > "$thread_dir/jorek2vtk.in" || { echo "ERROR: cannot prepare worker-local ADAS input"; cleanup 1; }\n'
+            "  fi\n"
+            "done" % CONVERT2VTK_ADAS_DIR_HELPER
+        )
+        text = text.replace(worker_anchor, worker_setup, 1)
+
+        run_anchor = '    $binary < "$infile" > ./log 2>&1'
+        if text.count(run_anchor) != 1:
+            raise BuildError(
+                "could not locate convert2vtk.sh diagnostic invocation in %s"
+                % converter
+            )
+        text = text.replace(
+            run_anchor,
+            '    "$binary" < "$vtk_worker_infile" > ./log 2>&1',
+            1,
+        )
+        _write_staged_text(converter, text)
+
+    _write_staged_text(helper_target, read_text(helper_source))
+
 def _apply_initial_equilibrium_export_fix(source: Path) -> None:
     """Prevent concurrent serial writes of the initial R/Z restart file."""
     path = source / "jorek2_main.f90"
@@ -887,6 +984,7 @@ def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path
         # It does not invalidate or rebuild the compiled Fortran objects.
         _apply_convert2vtk_extra_files_fix(destination)
         _apply_convert2vtk_copy_paths_fix(destination)
+        _apply_convert2vtk_adas_dir_fix(destination)
         return destination
     if any(destination.iterdir()):
         shutil.rmtree(destination)
@@ -905,6 +1003,7 @@ def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path
     _apply_initial_equilibrium_export_fix(destination)
     _apply_convert2vtk_extra_files_fix(destination)
     _apply_convert2vtk_copy_paths_fix(destination)
+    _apply_convert2vtk_adas_dir_fix(destination)
     marker = destination / ".jorek-variant"
     marker.write_text(spec.build_key() + "\n", encoding="utf-8")
     return destination
