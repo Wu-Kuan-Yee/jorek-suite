@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -32,9 +33,9 @@ class Convert2VtkPatchTests(unittest.TestCase):
             converter = util / "convert2vtk.sh"
             converter.write_text(
                 "#!/bin/bash\n"
-                "SCRIPTDIR=\$(dirname \$0)\n"
+                "SCRIPTDIR=$(dirname $0)\n"
                 + LEGACY_PARSER + "\n"
-                + 'copyfiles="\$copyfiles \$@"\n',
+                + 'copyfiles="$copyfiles $@"\n',
                 encoding="utf-8",
             )
 
@@ -99,7 +100,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
             source_converter = checkout / "util" / "convert2vtk.sh"
             staged_converter = destination / "util" / "convert2vtk.sh"
             source_converter.write_text(LEGACY_PARSER + "\n", encoding="utf-8")
-            staged_converter.write_text(LEGACY_PARSER + "\n", encoding="utf-8")
+            os.link(source_converter, staged_converter)
 
             spec = jorek.VariantSpec(
                 name="model600-test",
@@ -119,6 +120,9 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 staged_converter.read_text(encoding="utf-8"),
             )
             self.assertIn(LEGACY_PARSER, source_converter.read_text(encoding="utf-8"))
+            self.assertNotEqual(
+                source_converter.stat().st_ino, staged_converter.stat().st_ino
+            )
             self.assertTrue(
                 (destination / "util" / jorek.CONVERT2VTK_EXTRA_FILES_HELPER).is_file()
             )
