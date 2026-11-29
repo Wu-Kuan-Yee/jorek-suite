@@ -99,7 +99,30 @@ class Convert2VtkPatchTests(unittest.TestCase):
 
             source_converter = checkout / "util" / "convert2vtk.sh"
             staged_converter = destination / "util" / "convert2vtk.sh"
-            source_converter.write_text(LEGACY_PARSER + "\n", encoding="utf-8")
+            source_converter.write_text(
+                "#!/bin/bash\n"
+                "SCRIPTDIR=util\n"
+                + LEGACY_PARSER + "\n"
+                + "binary=/path/to/jorek2vtk\n"
+                + "infile=/path/to/stage1.in\n"
+                + "sourceDir=" + chr(96) + "readlink -f ." + chr(96) + "\n"
+                + "function do_convert () {\n"
+                + "    $binary < $infile > ./log 2>&1\n"
+                + "    if [ $? -ne 0 ]; then\n"
+                + "      if [ ! -f $ERROR_STOP_FILE ]; then\n"
+                + "        touch $ERROR_STOP_FILE\n"
+                + "        cat ./log\n"
+                + "      fi\n"
+                + "      return 1\n"
+                + "    fi\n"
+                + "    mv jorek_tmp.vtk $targetFile\n"
+                + "}\n"
+                + "for i in " + chr(96) + "seq $nthreads" + chr(96) + "; do\n"
+                + '  tmpdir[$i]="$local_tmp_dir/thread_$i"\n'
+                + "  mkdir -p " + chr(36) + "{tmpdir[$i]}\n"
+                + "done\n",
+                encoding="utf-8",
+            )
             os.chmod(source_converter, 0o755)
             try:
                 os.link(source_converter, staged_converter)
@@ -129,6 +152,12 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 self.assertTrue(staged_converter.stat().st_mode & 0o111)
             self.assertTrue(
                 (destination / "util" / jorek.CONVERT2VTK_EXTRA_FILES_HELPER).is_file()
+            )
+
+            staged_text = staged_converter.read_text(encoding="utf-8")
+            self.assertIn(jorek.CONVERT2VTK_ADAS_DIR_PATCH_MARKER, staged_text)
+            self.assertTrue(
+                (destination / "util" / jorek.CONVERT2VTK_ADAS_DIR_HELPER).is_file()
             )
 
 
