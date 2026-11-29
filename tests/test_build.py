@@ -148,6 +148,64 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertEqual(
                 ptx.read_text(encoding="utf-8").count("#include <mpi.h>"), 1)
 
+    def test_xpoint_grid_intersection_guard_prevents_unchecked_second_crossing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            grid_dir = root / "grids" / "grid_utils"
+            grid_dir.mkdir(parents=True)
+            source_file = grid_dir / "define_new_grid_points.f90"
+            source_file.write_text(
+                "subroutine define_new_grid_points(node_list, element_list, flux_list, xcase, n_grids, stpts, sigmas, nwpts)\n"
+                "use equil_info\n"
+                "implicit none\n"
+                "integer :: i, j, k, m, i_elm_find(8), i_find\n"
+                "do j=1,n_tht\n\n"
+                "  if (nwpts%Z_sep(j) .le. ES%Z_axis) then\n"
+                "    call find_theta_surface(node_list,element_list,flux_list,1,theta,ra,za,i_elm_find,s_find,t_find,i_find)\n"
+                "    if(i_find .eq. 0) return\n"
+                "    call interp_RZ(node_list,element_list,i_elm_find(1),s_find(1),t_find(1),a,b,c,d,e,f,g,h,i)\n"
+                "    if (ZZg1 .gt. ES%Z_xpoint(2)) then\n"
+                "      call interp_RZ(node_list,element_list,i_elm_find(2),s_find(2),t_find(2),a,b,c,d,e,f,g,h,i)\n"
+                "    endif\n"
+                "  endif\n"
+                "enddo\n"
+                "end subroutine define_new_grid_points\n",
+                encoding="utf-8",
+            )
+            spec = jorek.VariantSpec(
+                name="model600-mumps",
+                model="600",
+                features=jorek.FeatureSet(solver="mumps"),
+                params={},
+                toggles={},
+            )
+            jorek._apply_source_compatibility_fixes(root, spec)
+            patched = source_file.read_text(encoding="utf-8")
+            self.assertIn("use mpi_mod, only: MPI_COMM_WORLD, MPI_ABORT", patched)
+            self.assertIn("ierr_abort", patched)
+            self.assertIn("i_find = 0", patched)
+            self.assertIn("if (i_find .lt. 2) then", patched)
+            self.assertNotIn("if(i_find .eq. 0) return", patched)
+            self.assertIn("JOREK_SUITE_XPOINT_INTERSECTION_GUARD_V1", patched)
+            jorek._apply_source_compatibility_fixes(root, spec)
+            self.assertEqual(source_file.read_text(encoding="utf-8"), patched)
+
+    def test_xpoint_guard_matches_pinned_jorek_source_checkout_when_available(self) -> None:
+        upstream = Path("/tmp/jorek-base/grids/grid_utils/define_new_grid_points.f90")
+        if not upstream.is_file():
+            self.skipTest("pinned JOREK source checkout not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "grids" / "grid_utils" / "define_new_grid_points.f90"
+            target.parent.mkdir(parents=True)
+            target.write_text(upstream.read_text(encoding="utf-8"), encoding="utf-8")
+            jorek._apply_xpoint_intersection_guards(root)
+            patched = target.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_XPOINT_INTERSECTION_GUARD_V1", patched)
+            self.assertEqual(patched.count("if (i_find .lt. 2) then"), 5)
+            self.assertEqual(patched.count("if (i_find .lt. 1) then"), 8)
+            self.assertEqual(patched.count("call MPI_ABORT(MPI_COMM_WORLD, 1, ierr_abort)"), 13)
+
     def test_source_compatibility_revision_invalidates_variant_source_cache(self) -> None:
         spec = jorek.VariantSpec(
             name="model600-all",

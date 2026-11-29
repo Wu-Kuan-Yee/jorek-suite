@@ -82,6 +82,22 @@ directory is supplied by the generated `Makefile.inc`. The same compatibility
 step removes MKL-only headers when using the OpenBLAS dependency stack and
 adapts the PaStiX 6.3 `pastix_task_solve` signature.
 
+### X-point grid intersection safety
+
+The staged source also guards the single-/double-null grid builder against
+using an uninitialised second intersection. In the affected upstream path,
+`define_new_grid_points.f90` could call `interp_RZ` with
+`i_elm_find(2)` after a search returned only one crossing; later Z-surface
+paths also lacked a zero-crossing check. The compatibility patch validates
+the returned intersection count before every corresponding interpolation and
+uses `MPI_ABORT` to stop all ranks with a diagnostic rather than leaving a
+partially initialised grid or raising SIGSEGV.
+
+This is a memory-safety/failure-reporting guard only. It does not manufacture a
+missing crossing, alter the equilibrium, or make an invalid X-point geometry
+physically acceptable. The input boundary mode and the equilibrium still
+require independent validation.
+
 ## Hard-coded parameters
 
 The following parameters are rewritten in `models/mod_settings.f90`:
