@@ -595,10 +595,81 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
                 write_text(path, text)
 
 
+
+CONVERT2VTK_EXTRA_FILES_PATCH_MARKER = "# JOREK-SUITE PATCH: parse actual *_file namelist assignments"
+CONVERT2VTK_EXTRA_FILES_HELPER = "jorek_suite_extra_files.awk"
+
+
+def _write_staged_text(path: Path, content: str) -> None:
+    """Replace a staged file without writing through a source-tree hard link."""
+    mode = path.stat().st_mode & 0o7777 if path.exists() else None
+    if path.exists():
+        path.unlink()
+    write_text(path, content)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def _apply_convert2vtk_extra_files_fix(source: Path) -> None:
+    """Patch convert2vtk.sh in a staged JOREK tree without touching the checkout."""
+    util_dir = source / "util"
+    converter = util_dir / "convert2vtk.sh"
+    if not converter.is_file():
+        return
+
+    helper_source = (
+        Path(__file__).resolve().parent.parent
+        / "patches" / "jorek" / "convert2vtk_extra_files.awk"
+    )
+    if not helper_source.is_file():
+        raise BuildError(
+            "JOREK convert2vtk compatibility patch is missing: %s" % helper_source
+        )
+
+    helper_target = util_dir / CONVERT2VTK_EXTRA_FILES_HELPER
+    text = read_text(converter)
+    if CONVERT2VTK_EXTRA_FILES_PATCH_MARKER in text:
+        helper_target.parent.mkdir(parents=True, exist_ok=True)
+        _write_staged_text(helper_target, read_text(helper_source))
+        return
+
+    lines = text.splitlines()
+    candidates = [
+        index for index, line in enumerate(lines)
+        if line.lstrip().startswith("copyfiles=`grep _file $infile")
+    ]
+    if not candidates:
+        # A newer upstream version may already have replaced this parser.
+        return
+    if len(candidates) != 1:
+        raise BuildError(
+            "expected one legacy copyfiles parser in %s, found %d"
+            % (converter, len(candidates))
+        )
+
+    index = candidates[0]
+    indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
+    lines[index:index + 1] = [
+        indent + CONVERT2VTK_EXTRA_FILES_PATCH_MARKER,
+        indent + 'copyfiles=$(awk -f "$SCRIPTDIR/%s" "$infile")'
+        % CONVERT2VTK_EXTRA_FILES_HELPER,
+    ]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    patched = newline.join(lines)
+    if text.endswith(("\n", "\r")):
+        patched += newline
+    _write_staged_text(converter, patched)
+    helper_target.parent.mkdir(parents=True, exist_ok=True)
+    _write_staged_text(helper_target, read_text(helper_source))
+
+
 def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path:
     destination = ensure_dir(destination)
     marker = destination / ".jorek-variant"
     if marker.exists() and marker.read_text(encoding="utf-8", errors="replace").strip() == spec.build_key():
+        # This utility-script-only patch is also applied to cached source trees.
+        # It does not invalidate or rebuild the compiled Fortran objects.
+        _apply_convert2vtk_extra_files_fix(destination)
         return destination
     if any(destination.iterdir()):
         shutil.rmtree(destination)
@@ -614,6 +685,7 @@ def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path
         shutil.copy2(source, target)
     patch_settings(destination, spec)
     _apply_source_compatibility_fixes(destination, spec)
+    _apply_convert2vtk_extra_files_fix(destination)
     marker = destination / ".jorek-variant"
     marker.write_text(spec.build_key() + "\n", encoding="utf-8")
     return destination
