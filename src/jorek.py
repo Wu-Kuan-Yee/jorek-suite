@@ -677,7 +677,7 @@ def _apply_convert2vtk_copy_paths_fix(source: Path) -> None:
     if CONVERT2VTK_COPY_PATHS_PATCH_MARKER not in text:
         old_copy = "      cp $startDir/$copyfile ."
         if old_copy in text:
-            new_copy = "\\n".join([
+            new_copy = "\n".join([
                 "      " + CONVERT2VTK_COPY_PATHS_PATCH_MARKER,
                 '      if [[ "$copyfile" = /* ]]; then',
                 "        # Absolute paths are already valid from every thread directory.",
@@ -690,8 +690,8 @@ def _apply_convert2vtk_copy_paths_fix(source: Path) -> None:
             text = text.replace(old_copy, new_copy, 1)
 
     if CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER not in text:
-        old_run = '    $binary < $infile > ./log 2>&1\\n    if [ $? -ne 0 ]; then'
-        new_run = "\\n".join([
+        old_run = '    $binary < $infile > ./log 2>&1\n    if [ $? -ne 0 ]; then'
+        new_run = "\n".join([
             "    " + CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER,
             "    rm -f jorek_tmp.vtk",
             '    $binary < "$infile" > ./log 2>&1',
@@ -700,8 +700,8 @@ def _apply_convert2vtk_copy_paths_fix(source: Path) -> None:
         ])
         if old_run in text:
             text = text.replace(old_run, new_run, 1)
-            old_log = "        cat ./log\\n"
-            new_log = "\\n".join([
+            old_log = "        cat ./log\n"
+            new_log = "\n".join([
                 "        cat ./log",
                 '        if [ "$binary_status" -eq 0 ]; then',
                 '          echo "ERROR: jorek2vtk returned success but did not create a non-empty jorek_tmp.vtk."',
