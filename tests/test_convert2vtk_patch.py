@@ -159,7 +159,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
             )
             generated_tmp = source / "tmp_vtk_42"
             generated_tmp.mkdir()
-            (generated_tmp / "vtk.nml").write_text("&vtk_params\\n/\\n", encoding="utf-8")
+            (generated_tmp / "vtk.nml").write_text("&vtk_params\n/\n", encoding="utf-8")
             work = root / "tmp_vtk" / "thread_1"
             work.mkdir(parents=True)
 
@@ -189,7 +189,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 (work / "profiles" / "spi_plume.dat").read_text(encoding="utf-8"),
                 expected,
             )
-            self.assertEqual((work / "vtk.nml").read_text(encoding="utf-8"), "&vtk_params\\n/\\n")
+            self.assertEqual((work / "vtk.nml").read_text(encoding="utf-8"), "&vtk_params\n/\n")
 
     def test_missing_vtk_output_is_reported_without_failing_mv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
