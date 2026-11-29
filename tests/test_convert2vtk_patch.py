@@ -239,10 +239,10 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 [
                     "bash",
                     str(converter),
-                    str(fake_binary),
-                    str(infile),
-                    str(target),
-                    str(error_stop),
+                    "./fake-jorek2vtk",
+                    "./stage1_equilibrium.in",
+                    target,
+                    error_stop,
                 ],
                 cwd=work,
                 capture_output=True,
@@ -250,10 +250,10 @@ class Convert2VtkPatchTests(unittest.TestCase):
             )
 
             self.assertNotEqual(result.returncode, 0)
-            self.assertTrue(error_stop.is_file())
+            self.assertTrue((work / error_stop).is_file())
             self.assertIn("did not create a non-empty jorek_tmp.vtk", result.stdout)
             self.assertNotIn("mv:", result.stderr)
-            self.assertFalse(target.exists())
+            self.assertFalse((work / target).exists())
 
 
 if __name__ == "__main__":
