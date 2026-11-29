@@ -144,6 +144,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 "#!/bin/bash\n"
                 'startDir="$1"\n'
                 'copyfiles="$2"\n'
+                'local_tmp_dir0="$3"\n'
                 "for copyfile in $copyfiles; do\n"
                 "  cp $startDir/$copyfile .\n"
                 "done\n",
@@ -156,6 +157,9 @@ class Convert2VtkPatchTests(unittest.TestCase):
             (source / "profiles" / "spi_plume.dat").write_text(
                 expected, encoding="utf-8"
             )
+            generated_tmp = source / "tmp_vtk_42"
+            generated_tmp.mkdir()
+            (generated_tmp / "vtk.nml").write_text("&vtk_params\\n/\\n", encoding="utf-8")
             work = root / "tmp_vtk" / "thread_1"
             work.mkdir(parents=True)
 
@@ -169,7 +173,13 @@ class Convert2VtkPatchTests(unittest.TestCase):
             self.assertEqual(converter.read_text(encoding="utf-8"), patched)
 
             subprocess.run(
-                ["bash", str(converter), str(source), "profiles/spi_plume.dat"],
+                [
+                    "bash",
+                    str(converter),
+                    str(source),
+                    "profiles/spi_plume.dat tmp_vtk_42/vtk.nml",
+                    "tmp_vtk_42",
+                ],
                 cwd=work,
                 check=True,
                 capture_output=True,
@@ -179,6 +189,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 (work / "profiles" / "spi_plume.dat").read_text(encoding="utf-8"),
                 expected,
             )
+            self.assertEqual((work / "vtk.nml").read_text(encoding="utf-8"), "&vtk_params\\n/\\n")
 
     def test_missing_vtk_output_is_reported_without_failing_mv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
