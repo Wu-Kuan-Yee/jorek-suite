@@ -146,7 +146,7 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 'copyfiles="$2"\n'
                 'local_tmp_dir0="$3"\n'
                 "for copyfile in $copyfiles; do\n"
-                "  cp $startDir/$copyfile .\n"
+                "      cp $startDir/$copyfile .\n"
                 "done\n",
                 encoding="utf-8",
             )
