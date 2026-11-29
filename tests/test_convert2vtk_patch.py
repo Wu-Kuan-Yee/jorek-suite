@@ -220,15 +220,15 @@ class Convert2VtkPatchTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            fake_binary = root / "fake-jorek2vtk"
-            fake_binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            fake_binary.chmod(0o755)
-            infile = root / "stage1_equilibrium.in"
-            infile.write_text("", encoding="utf-8")
             work = root / "work"
             work.mkdir()
-            target = root / "output.vtk"
-            error_stop = root / "ERROR_STOP"
+            fake_binary = work / "fake-jorek2vtk"
+            fake_binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_binary.chmod(0o755)
+            infile = work / "stage1_equilibrium.in"
+            infile.write_text("", encoding="utf-8")
+            target = "output.vtk"
+            error_stop = "ERROR_STOP"
 
             jorek._apply_convert2vtk_copy_paths_fix(staged)
             patched = converter.read_text(encoding="utf-8")
