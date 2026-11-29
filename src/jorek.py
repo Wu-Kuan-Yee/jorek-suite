@@ -600,6 +600,16 @@ CONVERT2VTK_EXTRA_FILES_PATCH_MARKER = "# JOREK-SUITE PATCH: parse actual *_file
 CONVERT2VTK_EXTRA_FILES_HELPER = "jorek_suite_extra_files.awk"
 
 
+def _write_staged_text(path: Path, content: str) -> None:
+    """Replace a staged file without writing through a source-tree hard link."""
+    mode = path.stat().st_mode & 0o7777 if path.exists() else None
+    if path.exists():
+        path.unlink()
+    write_text(path, content)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
 def _apply_convert2vtk_extra_files_fix(source: Path) -> None:
     """Patch convert2vtk.sh in a staged JOREK tree without touching the checkout."""
     util_dir = source / "util"
@@ -620,7 +630,7 @@ def _apply_convert2vtk_extra_files_fix(source: Path) -> None:
     text = read_text(converter)
     if CONVERT2VTK_EXTRA_FILES_PATCH_MARKER in text:
         helper_target.parent.mkdir(parents=True, exist_ok=True)
-        write_text(helper_target, read_text(helper_source))
+        _write_staged_text(helper_target, read_text(helper_source))
         return
 
     lines = text.splitlines()
@@ -648,9 +658,9 @@ def _apply_convert2vtk_extra_files_fix(source: Path) -> None:
     patched = newline.join(lines)
     if text.endswith(("\n", "\r")):
         patched += newline
-    write_text(converter, patched)
+    _write_staged_text(converter, patched)
     helper_target.parent.mkdir(parents=True, exist_ok=True)
-    write_text(helper_target, read_text(helper_source))
+    _write_staged_text(helper_target, read_text(helper_source))
 
 
 def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path:
