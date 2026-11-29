@@ -598,6 +598,8 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
 
 CONVERT2VTK_EXTRA_FILES_PATCH_MARKER = "# JOREK-SUITE PATCH: parse actual *_file namelist assignments"
 CONVERT2VTK_EXTRA_FILES_HELPER = "jorek_suite_extra_files.awk"
+CONVERT2VTK_COPY_PATHS_PATCH_MARKER = "# JOREK-SUITE PATCH: preserve relative extra-file paths"
+CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER = "# JOREK-SUITE PATCH: verify VTK output before moving it"
 
 
 def _write_staged_text(path: Path, content: str) -> None:
@@ -663,6 +665,68 @@ def _apply_convert2vtk_extra_files_fix(source: Path) -> None:
     _write_staged_text(helper_target, read_text(helper_source))
 
 
+def _apply_convert2vtk_copy_paths_fix(source: Path) -> None:
+    """Preserve relative input-file paths and reject missing VTK output."""
+    converter = source / "util" / "convert2vtk.sh"
+    if not converter.is_file():
+        return
+
+    text = read_text(converter)
+    original = text
+
+    if CONVERT2VTK_COPY_PATHS_PATCH_MARKER not in text:
+        old_copy = "      cp $startDir/$copyfile ."
+        if old_copy in text:
+            new_copy = "\\n".join([
+                "      " + CONVERT2VTK_COPY_PATHS_PATCH_MARKER,
+                '      if [[ "$copyfile" = /* ]]; then',
+                "        # Absolute paths are already valid from every thread directory.",
+                "        continue",
+                "      fi",
+                '      copy_parent=$(dirname "$copyfile")',
+                '      mkdir -p "$copy_parent"',
+                '      cp -p "$startDir/$copyfile" "$copyfile"',
+            ])
+            text = text.replace(old_copy, new_copy, 1)
+
+    if CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER not in text:
+        old_run = '    $binary < $infile > ./log 2>&1\\n    if [ $? -ne 0 ]; then'
+        new_run = "\\n".join([
+            "    " + CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER,
+            "    rm -f jorek_tmp.vtk",
+            '    $binary < "$infile" > ./log 2>&1',
+            "    binary_status=$?",
+            '    if [ "$binary_status" -ne 0 ] || [ ! -s jorek_tmp.vtk ]; then',
+        ])
+        if old_run in text:
+            text = text.replace(old_run, new_run, 1)
+            old_log = "        cat ./log\\n"
+            new_log = "\\n".join([
+                "        cat ./log",
+                '        if [ "$binary_status" -eq 0 ]; then',
+                '          echo "ERROR: jorek2vtk returned success but did not create a non-empty jorek_tmp.vtk."',
+                "        else",
+                '          echo "ERROR: jorek2vtk exited with status $binary_status."',
+                "        fi",
+                "",
+            ])
+            if old_log not in text:
+                raise BuildError(
+                    "could not locate convert2vtk.sh error-log insertion point in %s"
+                    % converter
+                )
+            text = text.replace(old_log, new_log, 1)
+
+    text = text.replace(
+        "    mv jorek_tmp.vtk $targetFile",
+        '    mv "jorek_tmp.vtk" "$targetFile"',
+        1,
+    )
+
+    if text != original:
+        _write_staged_text(converter, text)
+
+
 def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path:
     destination = ensure_dir(destination)
     marker = destination / ".jorek-variant"
@@ -670,6 +734,7 @@ def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path
         # This utility-script-only patch is also applied to cached source trees.
         # It does not invalidate or rebuild the compiled Fortran objects.
         _apply_convert2vtk_extra_files_fix(destination)
+        _apply_convert2vtk_copy_paths_fix(destination)
         return destination
     if any(destination.iterdir()):
         shutil.rmtree(destination)
@@ -686,6 +751,7 @@ def stage_source(jorek_root: Path, destination: Path, spec: VariantSpec) -> Path
     patch_settings(destination, spec)
     _apply_source_compatibility_fixes(destination, spec)
     _apply_convert2vtk_extra_files_fix(destination)
+    _apply_convert2vtk_copy_paths_fix(destination)
     marker = destination / ".jorek-variant"
     marker.write_text(spec.build_key() + "\n", encoding="utf-8")
     return destination
