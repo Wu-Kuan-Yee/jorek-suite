@@ -132,5 +132,118 @@ class Convert2VtkPatchTests(unittest.TestCase):
             )
 
 
+
+    def test_copy_path_patch_preserves_nested_relative_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            util = staged / "util"
+            util.mkdir(parents=True)
+            converter = util / "convert2vtk.sh"
+            converter.write_text(
+                "#!/bin/bash\n"
+                'startDir="$1"\n'
+                'copyfiles="$2"\n'
+                "for copyfile in $copyfiles; do\n"
+                "  cp $startDir/$copyfile .\n"
+                "done\n",
+                encoding="utf-8",
+            )
+
+            source = root / "run"
+            (source / "profiles").mkdir(parents=True)
+            expected = "SPI shard input\n"
+            (source / "profiles" / "spi_plume.dat").write_text(
+                expected, encoding="utf-8"
+            )
+            work = root / "tmp_vtk" / "thread_1"
+            work.mkdir(parents=True)
+
+            jorek._apply_convert2vtk_copy_paths_fix(staged)
+            patched = converter.read_text(encoding="utf-8")
+            self.assertIn(jorek.CONVERT2VTK_COPY_PATHS_PATCH_MARKER, patched)
+            self.assertIn('mkdir -p "$copy_parent"', patched)
+            self.assertIn('cp -p "$startDir/$copyfile" "$copyfile"', patched)
+
+            jorek._apply_convert2vtk_copy_paths_fix(staged)
+            self.assertEqual(converter.read_text(encoding="utf-8"), patched)
+
+            subprocess.run(
+                ["bash", str(converter), str(source), "profiles/spi_plume.dat"],
+                cwd=work,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                (work / "profiles" / "spi_plume.dat").read_text(encoding="utf-8"),
+                expected,
+            )
+
+    def test_missing_vtk_output_is_reported_without_failing_mv(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            util = staged / "util"
+            util.mkdir(parents=True)
+            converter = util / "convert2vtk.sh"
+            converter.write_text(
+                "#!/bin/bash\n"
+                'binary="$1"\n'
+                'infile="$2"\n'
+                'targetFile="$3"\n'
+                'ERROR_STOP_FILE="$4"\n'
+                "do_convert() {\n"
+                "    $binary < $infile > ./log 2>&1\n"
+                "    if [ $? -ne 0 ]; then\n"
+                "      if [ ! -f $ERROR_STOP_FILE ]; then\n"
+                "        touch $ERROR_STOP_FILE\n"
+                "        cat ./log\n"
+                '        echo "ERRORS OCCURED EXECUTING THE BINARY. SEE ABOVE."\n'
+                "      fi\n"
+                "      return 1\n"
+                "    fi\n"
+                "    mv jorek_tmp.vtk $targetFile\n"
+                "}\n"
+                "do_convert\n",
+                encoding="utf-8",
+            )
+
+            fake_binary = root / "fake-jorek2vtk"
+            fake_binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_binary.chmod(0o755)
+            infile = root / "stage1_equilibrium.in"
+            infile.write_text("", encoding="utf-8")
+            work = root / "work"
+            work.mkdir()
+            target = root / "output.vtk"
+            error_stop = root / "ERROR_STOP"
+
+            jorek._apply_convert2vtk_copy_paths_fix(staged)
+            patched = converter.read_text(encoding="utf-8")
+            self.assertIn(jorek.CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER, patched)
+            self.assertIn('[ ! -s jorek_tmp.vtk ]', patched)
+
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(converter),
+                    str(fake_binary),
+                    str(infile),
+                    str(target),
+                    str(error_stop),
+                ],
+                cwd=work,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(error_stop.is_file())
+            self.assertIn("did not create a non-empty jorek_tmp.vtk", result.stdout)
+            self.assertNotIn("mv:", result.stderr)
+            self.assertFalse(target.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
