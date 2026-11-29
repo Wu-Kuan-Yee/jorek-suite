@@ -156,6 +156,19 @@ every embedded executable are checked with `verify_static`:
 Run `python3 build.py verify` on the final suite.  A violation is reported
 with the exact offending library; it is never silently ignored.
 
+## Downstream utility compatibility
+
+When a JOREK variant source tree is staged, the builder applies a small
+downstream fix to `util/convert2vtk.sh`. The fix parses actual Fortran
+namelist assignments whose names end in `_file`, including indexed entries
+such as `spi_plume_file(1)`, and ignores inline comments. This prevents words
+such as `n_spi` in a comment from being mistaken for a filename and avoids
+greedily selecting a different path mentioned later in a comment.
+
+The patch is applied only to the staged variant tree, not the user's original
+JOREK checkout. It is also applied to cached staged trees without invalidating
+or recompiling the Fortran objects.
+
 ## Platforms
 
 | Platform | Status | Notes |
