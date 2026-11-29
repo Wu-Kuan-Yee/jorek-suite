@@ -718,7 +718,7 @@ CONVERT2VTK_EXTRA_FILES_HELPER = "jorek_suite_extra_files.awk"
 CONVERT2VTK_COPY_PATHS_PATCH_MARKER = "# JOREK-SUITE PATCH: preserve relative extra-file paths"
 CONVERT2VTK_OUTPUT_CHECK_PATCH_MARKER = "# JOREK-SUITE PATCH: verify VTK output before moving it"
 CONVERT2VTK_ADAS_DIR_PATCH_MARKER = "# JOREK-SUITE PATCH: stage ADAS data under a short worker-relative path"
-CONVERT2VTK_ADAS_DIR_HELPER = "jorek_suite_adas_dir.awk"
+CONVERT2VTK_ADAS_DIR_HELPER = "convert2vtk_adas_dir.awk"
 
 
 def _write_staged_text(path: Path, content: str) -> None:
