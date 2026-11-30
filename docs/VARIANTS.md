@@ -82,6 +82,18 @@ directory is supplied by the generated `Makefile.inc`. The same compatibility
 step removes MKL-only headers when using the OpenBLAS dependency stack and
 adapts the PaStiX 6.3 `pastix_task_solve` signature.
 
+### Boundary-edge reversal metadata
+
+The upstream `grids/mod_boundary.f90:reverse_elem` routine constructs a new
+`type_bnd_element` while reversing its orientation. It originally copied the
+vertex, boundary-vertex, direction, and size fields but omitted the parent
+`element` index and `side`. Assigning that partially initialised structure
+back to the original boundary element could leave `find_limiter` with an
+invalid element index. The staged compatibility fix first copies the complete
+derived type (`reversed_elem = bnd_elem`) and then reverses only the
+orientation-dependent fields. This preserves the parent-element metadata
+without changing the boundary geometry.
+
 ### Impurity coronal-equilibrium debug floating-point traps
 
 For debug builds with `with_impurities` enabled, the staged GNU

@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 6
+SOURCE_COMPATIBILITY_REVISION = 7
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -523,6 +523,70 @@ def _apply_coronal_debug_denormal_fix(source: Path, spec: VariantSpec) -> None:
     text = text[:match.start()] + replacement + text[match.end():]
     write_text(path, text)
 
+def _apply_boundary_reverse_metadata_fix(source: Path) -> None:
+    """Preserve parent-element metadata when reversing a boundary edge.
+
+    Upstream reverse_elem builds a fresh type_bnd_element but only copies its
+    geometric fields. The whole-structure assignment then overwrites the
+    parent element index and side with uninitialised values. find_limiter
+    later uses the parent element index to access element_list.
+    """
+    path = source / "grids" / "mod_boundary.f90"
+    if not path.is_file():
+        return
+
+    text = read_text(path)
+    marker = "! JOREK_SUITE_BOUNDARY_REVERSE_METADATA_FIX_V1"
+    if marker in text:
+        return
+
+    routine_match = re.search(
+        r"(?ims)^\s*subroutine\s+reverse_elem\b.*?^\s*end\s+subroutine\s+reverse_elem\b",
+        text,
+    )
+    if not routine_match:
+        raise BuildError(
+            "cannot apply boundary reverse metadata fix: "
+            "grids/mod_boundary.f90 has no recognisable reverse_elem routine"
+        )
+
+    routine = routine_match.group(0)
+    copy_match = re.search(
+        r"(?im)^\s*reversed_elem\s*=\s*bnd_elem\s*$", routine
+    )
+    first_reversal = routine.find("reversed_elem%vertex")
+    if copy_match and copy_match.start() < first_reversal:
+        return
+
+    has_element_copy = re.search(
+        r"(?im)^\s*reversed_elem%element\s*=\s*bnd_elem%element\s*$",
+        routine,
+    )
+    has_side_copy = re.search(
+        r"(?im)^\s*reversed_elem%side\s*=\s*bnd_elem%side\s*$",
+        routine,
+    )
+    if has_element_copy and has_side_copy:
+        return
+
+    anchor = "    reversed_elem%vertex(1) = bnd_elem%vertex(2)\n"
+    if routine.count(anchor) != 1:
+        raise BuildError(
+            "cannot apply boundary reverse metadata fix: "
+            "reverse_elem has an unrecognised field-reversal block"
+        )
+
+    patched_routine = routine.replace(
+        anchor,
+        "    " + marker + "\n"
+        "    reversed_elem = bnd_elem\n"
+        + anchor,
+        1,
+    )
+    text = text[:routine_match.start()] + patched_routine + text[routine_match.end():]
+    write_text(path, text)
+
+
 def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
     """Apply narrowly scoped fixes for known upstream model-source defects.
 
@@ -625,6 +689,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
         # dummy argument consistently; all calls are positional.
         if "VAR_t" in text:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
+    _apply_boundary_reverse_metadata_fix(source)
     _apply_xpoint_intersection_guards(source)
     _apply_inside_wall_row_alignment_fix(source)
     _apply_coronal_debug_denormal_fix(source, spec)

@@ -148,6 +148,41 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertEqual(
                 ptx.read_text(encoding="utf-8").count("#include <mpi.h>"), 1)
 
+    def test_boundary_reverse_elem_preserves_parent_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            grid_dir = root / "grids"
+            grid_dir.mkdir()
+            boundary = grid_dir / "mod_boundary.f90"
+            boundary.write_text(
+                "subroutine reverse_elem(bnd_elem)\n"
+                "  implicit none\n"
+                "  type(type_bnd_element), intent(inout) :: bnd_elem\n"
+                "  type(type_bnd_element) :: reversed_elem\n"
+                "    reversed_elem%vertex(1) = bnd_elem%vertex(2)\n"
+                "    reversed_elem%vertex(2) = bnd_elem%vertex(1)\n"
+                "    reversed_elem%bnd_vertex(1) = bnd_elem%bnd_vertex(2)\n"
+                "    reversed_elem%bnd_vertex(2) = bnd_elem%bnd_vertex(1)\n"
+                "    reversed_elem%direction(1,:) = bnd_elem%direction(2,:)\n"
+                "    reversed_elem%direction(2,:) = bnd_elem%direction(1,:)\n"
+                "    reversed_elem%size(1,:) = bnd_elem%size(2,:)\n"
+                "    reversed_elem%size(2,:) = bnd_elem%size(1,:)\n"
+                "    bnd_elem = reversed_elem\n"
+                "end subroutine reverse_elem\n",
+                encoding="utf-8",
+            )
+
+            jorek._apply_boundary_reverse_metadata_fix(root)
+            patched = boundary.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_BOUNDARY_REVERSE_METADATA_FIX_V1", patched)
+            self.assertLess(
+                patched.index("reversed_elem = bnd_elem"),
+                patched.index("reversed_elem%vertex(1)"),
+            )
+
+            jorek._apply_boundary_reverse_metadata_fix(root)
+            self.assertEqual(boundary.read_text(encoding="utf-8"), patched)
+
     def test_impurity_debug_build_does_not_trap_denormal_operands(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
