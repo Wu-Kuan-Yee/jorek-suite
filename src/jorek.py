@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 5
+SOURCE_COMPATIBILITY_REVISION = 6
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -471,6 +471,58 @@ def patch_settings(source: Path, spec: VariantSpec) -> None:
     write_text(model_settings, model_text)
 
 
+def _apply_coronal_debug_denormal_fix(source: Path, spec: VariantSpec) -> None:
+    """Avoid trapping valid subnormal values in impurity coronal-equilibrium setup.
+
+    Very small charge-state populations can legitimately enter the subnormal
+    range during ADAS interpolation. Gfortran's denormal-operand trap then
+    aborts an otherwise valid debug run before the solver starts. Keep the
+    invalid, divide-by-zero, and overflow traps enabled.
+    """
+    if not spec.features.debug or not spec.toggles.get("with_impurities", False):
+        return
+
+    path = source / "defaults.mk"
+    if not path.is_file():
+        return
+
+    text = read_text(path)
+    marker = "# JOREK_SUITE_CORONAL_DEBUG_DENORMAL_FIX_V1"
+    if marker in text:
+        return
+
+    pattern = re.compile(
+        r"(?m)^([ \\t]*FLAGS[ \\t]*\\+=[ \\t]*)"
+        r"-ffpe-trap=invalid,zero,overflow,denormal([ \\t]*(?:#.*)?)$"
+    )
+    matches = list(pattern.finditer(text))
+    if len(matches) == 0:
+        if "-ffpe-trap" in text and "denormal" in text:
+            raise BuildError(
+                "cannot apply impurity debug floating-point fix: "
+                "defaults.mk uses an unrecognised denormal-trap setting"
+            )
+        return
+    if len(matches) != 1:
+        raise BuildError(
+            "cannot apply impurity debug floating-point fix: "
+            "expected one GNU denormal-trap setting in defaults.mk"
+        )
+
+    match = matches[0]
+    indent_match = re.match(r"[ \\t]*", match.group(1))
+    indent = indent_match.group(0) if indent_match else ""
+    replacement = (
+        match.group(1)
+        + "-ffpe-trap=invalid,zero,overflow"
+        + match.group(2)
+        + "\\n"
+        + indent
+        + marker
+    )
+    text = text[:match.start()] + replacement + text[match.end():]
+    write_text(path, text)
+
 def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
     """Apply narrowly scoped fixes for known upstream model-source defects.
 
@@ -575,6 +627,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
     _apply_xpoint_intersection_guards(source)
     _apply_inside_wall_row_alignment_fix(source)
+    _apply_coronal_debug_denormal_fix(source, spec)
     if spec.model == "306":
         path = source / "matrix" / "construct_matrix_mod.f90"
         text = read_text(path)
