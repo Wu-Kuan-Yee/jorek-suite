@@ -148,6 +148,63 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertEqual(
                 ptx.read_text(encoding="utf-8").count("#include <mpi.h>"), 1)
 
+    def test_impurity_debug_build_does_not_trap_denormal_operands(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            defaults = root / "defaults.mk"
+            defaults.write_text(
+                "ifeq ($(COMPILER_FAMILY), gnu)\\n"
+                "  ifeq ($(DEBUG), 1)\\n"
+                "    FLAGS  += -ffpe-trap=invalid,zero,overflow,denormal\\n"
+                "    FFLAGS += -fcheck=all\\n"
+                "  endif\\n"
+                "endif\\n",
+                encoding="utf-8",
+            )
+            spec = jorek.VariantSpec(
+                name="model600-impurities-debug",
+                model="600",
+                features=jorek.FeatureSet(solver="mumps", debug=True),
+                params={},
+                toggles={"with_impurities": True},
+            )
+
+            jorek._apply_source_compatibility_fixes(root, spec)
+            patched = defaults.read_text(encoding="utf-8")
+            self.assertIn("-ffpe-trap=invalid,zero,overflow\\n", patched)
+            self.assertNotIn("-ffpe-trap=invalid,zero,overflow,denormal", patched)
+            self.assertIn("-fcheck=all", patched)
+            self.assertIn("JOREK_SUITE_CORONAL_DEBUG_DENORMAL_FIX_V1", patched)
+
+            jorek._apply_source_compatibility_fixes(root, spec)
+            self.assertEqual(defaults.read_text(encoding="utf-8"), patched)
+
+    def test_coronal_denormal_fix_is_limited_to_debug_impurity_builds(self) -> None:
+        original = (
+            "ifeq ($(DEBUG), 1)\\n"
+            "  FLAGS += -ffpe-trap=invalid,zero,overflow,denormal\\n"
+            "endif\\n"
+        )
+        cases = (
+            (jorek.FeatureSet(solver="mumps", debug=False), {"with_impurities": True}),
+            (jorek.FeatureSet(solver="mumps", debug=True), {"with_impurities": False}),
+        )
+        for features, toggles in cases:
+            with self.subTest(debug=features.debug, impurities=toggles["with_impurities"]):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    defaults = root / "defaults.mk"
+                    defaults.write_text(original, encoding="utf-8")
+                    spec = jorek.VariantSpec(
+                        name="model600-test",
+                        model="600",
+                        features=features,
+                        params={},
+                        toggles=toggles,
+                    )
+                    jorek._apply_source_compatibility_fixes(root, spec)
+                    self.assertEqual(defaults.read_text(encoding="utf-8"), original)
+
     def test_xpoint_grid_intersection_guard_prevents_unchecked_second_crossing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
