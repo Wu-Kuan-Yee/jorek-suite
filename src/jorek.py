@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 4
+SOURCE_COMPATIBILITY_REVISION = 5
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -574,6 +574,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
         if "VAR_t" in text:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
     _apply_xpoint_intersection_guards(source)
+    _apply_inside_wall_row_alignment_fix(source)
     if spec.model == "306":
         path = source / "matrix" / "construct_matrix_mod.f90"
         text = read_text(path)
@@ -595,6 +596,88 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
                 text = text.replace(marker, marker + declaration, 1)
                 write_text(path, text)
 
+def _apply_inside_wall_row_alignment_fix(source: Path) -> None:
+    """Keep wall-grid row connections inside the available node ranges.
+
+    In create_grid_inside_wall_usual, i_start is an offset into the adjacent
+    row. The original code could retain more points in the current row than
+    the adjacent row had available after that offset, creating invalid
+    node_index entries and eventually dereferencing an uninitialised
+    elm_node_index entry during grid conversion.
+    """
+    path = source / "grids" / "grid_inside_wall.f90"
+    if not path.is_file():
+        return
+
+    text = read_text(path)
+    marker = "! JOREK_SUITE_INSIDE_WALL_ROW_ALIGNMENT_V1"
+    if marker in text:
+        return
+
+    lower_old = (
+        "        if (i_start .lt. 0) i_start = 0\n"
+        "      endif\n"
+        "      do j = 1,nR_grid(n_off+i,1)\n"
+    )
+    lower_new = (
+        "        if (i_start .lt. 0) i_start = 0\n"
+        "      endif\n"
+        "      " + marker + "\n"
+        "      ! i_start indexes the previous row; cap this row to its remaining nodes.\n"
+        "      if (i_start .gt. 0) then\n"
+        "        nR_tmp = max(1, nR_grid(n_off+i-1,1)-i_start)\n"
+        "        if (nR_grid(n_off+i,1) .gt. nR_tmp) then\n"
+        "          write(*,*) 'JOREK-SUITE: reduced lower wall-grid row', n_off+i, &\n"
+        "                     'from', nR_grid(n_off+i,1), 'to', nR_tmp, 'offset', i_start\n"
+        "          nR_grid(n_off+i,1) = nR_tmp\n"
+        "        endif\n"
+        "      endif\n"
+        "      do j = 1,nR_grid(n_off+i,1)\n"
+    )
+
+    upper_old = (
+        "            i_start = j-1\n"
+        "          endif\n"
+        "        enddo\n"
+        "      endif\n"
+        "      do j = 1,nR_grid(n_off-i,1)\n"
+    )
+    upper_new = (
+        "            i_start = j-1\n"
+        "          endif\n"
+        "        enddo\n"
+        "      endif\n"
+        "      ! i_start indexes the previous row; cap this row to its remaining nodes.\n"
+        "      if (i_start .gt. 0) then\n"
+        "        nR_tmp = max(1, nR_grid(n_off-i+1,1)-i_start)\n"
+        "        if (nR_grid(n_off-i,1) .gt. nR_tmp) then\n"
+        "          write(*,*) 'JOREK-SUITE: reduced upper wall-grid row', n_off-i, &\n"
+        "                     'from', nR_grid(n_off-i,1), 'to', nR_tmp, 'offset', i_start\n"
+        "          nR_grid(n_off-i,1) = nR_tmp\n"
+        "        endif\n"
+        "      endif\n"
+        "      do j = 1,nR_grid(n_off-i,1)\n"
+    )
+
+    if lower_old not in text or upper_old not in text:
+        lower_safe = "nR_grid(n_off+i-1,1)-i_start"
+        upper_safe = "nR_grid(n_off-i+1,1)-i_start"
+        if lower_safe in text and upper_safe in text:
+            return
+        raise BuildError(
+            "cannot apply wall-grid row-alignment fix: "
+            "grids/grid_inside_wall.f90 no longer matches the expected upstream structure"
+        )
+
+    if text.count(lower_old) != 1 or text.count(upper_old) != 1:
+        raise BuildError(
+            "cannot apply wall-grid row-alignment fix: "
+            "ambiguous row-connection blocks in grids/grid_inside_wall.f90"
+        )
+
+    text = text.replace(lower_old, lower_new, 1)
+    text = text.replace(upper_old, upper_new, 1)
+    write_text(path, text)
 
 
 
