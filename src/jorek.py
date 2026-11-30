@@ -197,7 +197,7 @@ def parse_makefile_programs(root: Path) -> List[str]:
     match = re.search(r"(?ms)^most:\s*(.*?)(?=^\S|\Z)", text)
     if not match:
         return []
-    body = match.group(1).replace("\\n", " ")
+    body = match.group(1).replace("\\\n", " ")
     return re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", body)
 
 
@@ -221,7 +221,7 @@ def parse_makefile_dirs(root: Path, model: str) -> List[str]:
     match = re.search(r"(?ms)^DIRS\s*:=\s*(.*?)(?=^[A-Za-z_$]|\Z)", text)
     if not match:
         return ["."]
-    body = match.group(1).replace("\\n", " ")
+    body = match.group(1).replace("\\\n", " ")
     body = body.replace("$(MODEL)", "model" + model)
     dirs = []
     for token in body.split():
