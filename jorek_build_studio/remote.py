@@ -14,6 +14,7 @@ import shlex
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional
 
+from .compile_parameters import validate_parameter_overrides
 from .remote_supervisor import (
     DEFAULT_HEARTBEAT_TIMEOUT,
     remote_task_attach_command,
@@ -36,6 +37,7 @@ REMOTE_OVERRIDE_KEYS = frozenset({
     "solver", "compression", "jobs", "no_build_solvers", "offline", "force",
     "no_checksum", "no_verify", "keep_source", "allow_shared",
     "require_full_static", "no_full_static", "keep_going", "verbose",
+    "compile_time_params",
 })
 
 
@@ -56,7 +58,7 @@ def parse_remote_overrides(value: str) -> Dict[str, Any]:
         "dep_prefixes", "sources", "urls", "mirrors", "compression", "jobs",
         "no_build_solvers", "offline", "force", "no_checksum", "no_verify",
         "keep_source", "allow_shared", "require_full_static", "no_full_static",
-        "keep_going", "verbose",
+        "keep_going", "verbose", "compile_time_params",
     }
     for key in string_keys:
         if key in parsed and not isinstance(parsed[key], str):
@@ -68,6 +70,10 @@ def parse_remote_overrides(value: str) -> Dict[str, Any]:
         values = parsed["dep_prefixes"]
         if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
             raise RemoteProfileError("dep_prefixes must be a list of strings")
+    if "compile_time_params" in parsed:
+        parameter_errors = validate_parameter_overrides(parsed["compile_time_params"])
+        if parameter_errors:
+            raise RemoteProfileError("; ".join(parameter_errors))
     for key in ("compression", "jobs"):
         if key in parsed and (not isinstance(parsed[key], int) or isinstance(parsed[key], bool)):
             raise RemoteProfileError("%s must be an integer" % key)

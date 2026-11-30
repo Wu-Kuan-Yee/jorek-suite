@@ -65,6 +65,9 @@ def inspect_checkout(build_script: str, jorek_root: str = "") -> Dict[str, Any]:
     feature_defaults = values.get("DEFAULT_FEATURES", {})
     boolean_features = values.get("BOOLEAN_FEATURES", {})
     family_toggles = values.get("FAMILY_TOGGLES", {})
+    hardcoded_parameter_names = tuple(
+        str(name) for name in values.get("HARDCODED_PARAMS", ())
+    )
     features = sorted(str(name) for name in boolean_features)
     features = [name for name in features if name in feature_defaults]
 
@@ -95,6 +98,21 @@ def inspect_checkout(build_script: str, jorek_root: str = "") -> Dict[str, Any]:
         models = sorted(str(name) for name in values.get("MODELS", ()))
         toggles_by_model = {model: list(family_toggles.get(model, ())) for model in models}
         toggle_defaults = {model: {} for model in models}
+
+    parameter_defaults: Dict[str, Optional[int]] = {
+        name: None for name in hardcoded_parameter_names
+    }
+    settings_path = root / "models" / "mod_settings.f90" if root else None
+    if settings_path and settings_path.is_file():
+        settings_text = settings_path.read_text(encoding="utf-8", errors="replace")
+        for name in hardcoded_parameter_names:
+            match_parameter = re.search(
+                r"(?im)^\s*integer\s*,\s*parameter\s*::\s*" +
+                re.escape(name) + r"\s*=\s*([0-9]+)\b",
+                settings_text,
+            )
+            if match_parameter:
+                parameter_defaults[name] = int(match_parameter.group(1))
 
     dep_tree = ast.parse(deps_file.read_text(encoding="utf-8"), filename=str(deps_file))
     dependencies = []
@@ -132,6 +150,10 @@ def inspect_checkout(build_script: str, jorek_root: str = "") -> Dict[str, Any]:
         "models": models,
         "model_toggles": toggles_by_model,
         "model_toggle_defaults": toggle_defaults,
+        "hardcoded_params": [
+            {"name": name, "default": parameter_defaults.get(name)}
+            for name in hardcoded_parameter_names
+        ],
         "dependencies": dependencies,
         "platform": {
             "system": platform.system(), "release": platform.release(),
