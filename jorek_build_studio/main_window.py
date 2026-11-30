@@ -1786,7 +1786,7 @@ class MainWindow(QMainWindow):
             "Compile-time feature switches: {feature_count}\n"
             "Dependency recipes: {dependency_count}\n"
             "Compile-time integer parameters: {compile_time_parameter_count}\n\n"
-            "The model and dependency catalogues are read from the selected 
+            "The model and dependency catalogues are read from the selected "
             "checkout. No build has been started.".format(**report)
         )
         self.statusBar().showMessage(
