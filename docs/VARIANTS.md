@@ -82,6 +82,18 @@ directory is supplied by the generated `Makefile.inc`. The same compatibility
 step removes MKL-only headers when using the OpenBLAS dependency stack and
 adapts the PaStiX 6.3 `pastix_task_solve` signature.
 
+### Impurity coronal-equilibrium debug floating-point traps
+
+For debug builds with `with_impurities` enabled, the staged GNU
+`defaults.mk` removes only `denormal` from
+`-ffpe-trap=invalid,zero,overflow,denormal`. ADAS coronal-equilibrium
+calculations can produce physically negligible subnormal charge-state
+populations during interpolation; trapping a denormal operand can therefore
+terminate initialization even when the release calculation proceeds. The
+debug build continues to trap invalid operations, division by zero, and
+overflow, and retains bounds checking, backtraces, and uninitialised-value
+sentinels. Release builds and builds without impurities are unchanged.
+
 ### X-point grid intersection safety
 
 The staged source also guards the single-/double-null grid builder against
