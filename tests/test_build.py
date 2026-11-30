@@ -153,12 +153,12 @@ class SourceCompatibilityTests(unittest.TestCase):
             root = Path(temporary)
             defaults = root / "defaults.mk"
             defaults.write_text(
-                "ifeq ($(COMPILER_FAMILY), gnu)\\n"
-                "  ifeq ($(DEBUG), 1)\\n"
-                "    FLAGS  += -ffpe-trap=invalid,zero,overflow,denormal\\n"
-                "    FFLAGS += -fcheck=all\\n"
-                "  endif\\n"
-                "endif\\n",
+                "ifeq ($(COMPILER_FAMILY), gnu)\n"
+                "  ifeq ($(DEBUG), 1)\n"
+                "    FLAGS  += -ffpe-trap=invalid,zero,overflow,denormal\n"
+                "    FFLAGS += -fcheck=all\n"
+                "  endif\n"
+                "endif\n",
                 encoding="utf-8",
             )
             spec = jorek.VariantSpec(
@@ -171,7 +171,7 @@ class SourceCompatibilityTests(unittest.TestCase):
 
             jorek._apply_source_compatibility_fixes(root, spec)
             patched = defaults.read_text(encoding="utf-8")
-            self.assertIn("-ffpe-trap=invalid,zero,overflow\\n", patched)
+            self.assertIn("-ffpe-trap=invalid,zero,overflow\n", patched)
             self.assertNotIn("-ffpe-trap=invalid,zero,overflow,denormal", patched)
             self.assertIn("-fcheck=all", patched)
             self.assertIn("JOREK_SUITE_CORONAL_DEBUG_DENORMAL_FIX_V1", patched)
@@ -181,9 +181,9 @@ class SourceCompatibilityTests(unittest.TestCase):
 
     def test_coronal_denormal_fix_is_limited_to_debug_impurity_builds(self) -> None:
         original = (
-            "ifeq ($(DEBUG), 1)\\n"
-            "  FLAGS += -ffpe-trap=invalid,zero,overflow,denormal\\n"
-            "endif\\n"
+            "ifeq ($(DEBUG), 1)\n"
+            "  FLAGS += -ffpe-trap=invalid,zero,overflow,denormal\n"
+            "endif\n"
         )
         cases = (
             (jorek.FeatureSet(solver="mumps", debug=False), {"with_impurities": True}),
