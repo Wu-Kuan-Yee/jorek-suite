@@ -618,6 +618,10 @@ def build_one(args, spec: jorek.VariantSpec, platform: PlatformInfo, toolchain, 
         return BuiltVariant(spec, source, {}, source / "Makefile.inc", None)
     if not quiet:
         print(">> building %s (model %s, solver %s, programs %s)" % (name, spec.model, spec.features.solver, args.programs))
+        effective_parameters = ", ".join(
+            "%s=%s" % (key, spec.params[key]) for key in sorted(spec.params)
+        ) or "(source defaults)"
+        print("   compile-time parameters: %s" % effective_parameters, flush=True)
     log = Path(args.work) / "logs" / (name + "-make.log")
     log.parent.mkdir(parents=True, exist_ok=True)
     if log.exists():

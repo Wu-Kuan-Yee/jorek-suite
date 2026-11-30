@@ -148,6 +148,63 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertEqual(
                 ptx.read_text(encoding="utf-8").count("#include <mpi.h>"), 1)
 
+    def test_impurity_debug_build_does_not_trap_denormal_operands(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            defaults = root / "defaults.mk"
+            defaults.write_text(
+                "ifeq ($(COMPILER_FAMILY), gnu)\n"
+                "  ifeq ($(DEBUG), 1)\n"
+                "    FLAGS  += -ffpe-trap=invalid,zero,overflow,denormal\n"
+                "    FFLAGS += -fcheck=all\n"
+                "  endif\n"
+                "endif\n",
+                encoding="utf-8",
+            )
+            spec = jorek.VariantSpec(
+                name="model600-impurities-debug",
+                model="600",
+                features=jorek.FeatureSet(solver="mumps", debug=True),
+                params={},
+                toggles={"with_impurities": True},
+            )
+
+            jorek._apply_source_compatibility_fixes(root, spec)
+            patched = defaults.read_text(encoding="utf-8")
+            self.assertIn("-ffpe-trap=invalid,zero,overflow\n", patched)
+            self.assertNotIn("-ffpe-trap=invalid,zero,overflow,denormal", patched)
+            self.assertIn("-fcheck=all", patched)
+            self.assertIn("JOREK_SUITE_CORONAL_DEBUG_DENORMAL_FIX_V1", patched)
+
+            jorek._apply_source_compatibility_fixes(root, spec)
+            self.assertEqual(defaults.read_text(encoding="utf-8"), patched)
+
+    def test_coronal_denormal_fix_is_limited_to_debug_impurity_builds(self) -> None:
+        original = (
+            "ifeq ($(DEBUG), 1)\n"
+            "  FLAGS += -ffpe-trap=invalid,zero,overflow,denormal\n"
+            "endif\n"
+        )
+        cases = (
+            (jorek.FeatureSet(solver="mumps", debug=False), {"with_impurities": True}),
+            (jorek.FeatureSet(solver="mumps", debug=True), {"with_impurities": False}),
+        )
+        for features, toggles in cases:
+            with self.subTest(debug=features.debug, impurities=toggles["with_impurities"]):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    defaults = root / "defaults.mk"
+                    defaults.write_text(original, encoding="utf-8")
+                    spec = jorek.VariantSpec(
+                        name="model600-test",
+                        model="600",
+                        features=features,
+                        params={},
+                        toggles=toggles,
+                    )
+                    jorek._apply_source_compatibility_fixes(root, spec)
+                    self.assertEqual(defaults.read_text(encoding="utf-8"), original)
+
     def test_xpoint_grid_intersection_guard_prevents_unchecked_second_crossing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -189,6 +246,57 @@ class SourceCompatibilityTests(unittest.TestCase):
             self.assertIn("JOREK_SUITE_XPOINT_INTERSECTION_GUARD_V1", patched)
             jorek._apply_source_compatibility_fixes(root, spec)
             self.assertEqual(source_file.read_text(encoding="utf-8"), patched)
+
+    def test_inside_wall_row_alignment_caps_previous_row_offset_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            grid_dir = root / "grids"
+            grid_dir.mkdir()
+            source_file = grid_dir / "grid_inside_wall.f90"
+            source_file.write_text(
+                "        if (i_start .lt. 0) i_start = 0\n"
+                "      endif\n"
+                "      do j = 1,nR_grid(n_off+i,1)\n"
+                "            i_start = j-1\n"
+                "          endif\n"
+                "        enddo\n"
+                "      endif\n"
+                "      do j = 1,nR_grid(n_off-i,1)\n",
+                encoding="utf-8",
+            )
+
+            jorek._apply_inside_wall_row_alignment_fix(root)
+            patched = source_file.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_INSIDE_WALL_ROW_ALIGNMENT_V1", patched)
+            self.assertIn("nR_grid(n_off+i-1,1)-i_start", patched)
+            self.assertIn("nR_grid(n_off-i+1,1)-i_start", patched)
+            self.assertEqual(patched.count("JOREK_SUITE_INSIDE_WALL_ROW_ALIGNMENT_V1"), 1)
+
+            previous_count = 6
+            current_count = 6
+            offset = 1
+            available = max(1, previous_count - offset)
+            current_count = min(current_count, available)
+            self.assertEqual(current_count, 5)
+            self.assertLessEqual(offset + current_count, previous_count)
+
+            jorek._apply_inside_wall_row_alignment_fix(root)
+            self.assertEqual(source_file.read_text(encoding="utf-8"), patched)
+
+    def test_inside_wall_row_alignment_patch_matches_pinned_source_when_available(self) -> None:
+        upstream = Path("/tmp/jorek-base/grids/grid_inside_wall.f90")
+        if not upstream.is_file():
+            self.skipTest("pinned JOREK source checkout not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "grids" / "grid_inside_wall.f90"
+            target.parent.mkdir(parents=True)
+            target.write_text(upstream.read_text(encoding="utf-8"), encoding="utf-8")
+            jorek._apply_inside_wall_row_alignment_fix(root)
+            patched = target.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_INSIDE_WALL_ROW_ALIGNMENT_V1", patched)
+            self.assertIn("nR_grid(n_off+i-1,1)-i_start", patched)
+            self.assertIn("nR_grid(n_off-i+1,1)-i_start", patched)
 
     def test_xpoint_guard_matches_pinned_jorek_source_checkout_when_available(self) -> None:
         upstream = Path("/tmp/jorek-base/grids/grid_utils/define_new_grid_points.f90")

@@ -82,6 +82,18 @@ directory is supplied by the generated `Makefile.inc`. The same compatibility
 step removes MKL-only headers when using the OpenBLAS dependency stack and
 adapts the PaStiX 6.3 `pastix_task_solve` signature.
 
+### Impurity coronal-equilibrium debug floating-point traps
+
+For debug builds with `with_impurities` enabled, the staged GNU
+`defaults.mk` removes only `denormal` from
+`-ffpe-trap=invalid,zero,overflow,denormal`. ADAS coronal-equilibrium
+calculations can produce physically negligible subnormal charge-state
+populations during interpolation; trapping a denormal operand can therefore
+terminate initialization even when the release calculation proceeds. The
+debug build continues to trap invalid operations, division by zero, and
+overflow, and retains bounds checking, backtraces, and uninitialised-value
+sentinels. Release builds and builds without impurities are unchanged.
+
 ### X-point grid intersection safety
 
 The staged source also guards the single-/double-null grid builder against
@@ -97,6 +109,19 @@ This is a memory-safety/failure-reporting guard only. It does not manufacture a
 missing crossing, alter the equilibrium, or make an invalid X-point geometry
 physically acceptable. The input boundary mode and the equilibrium still
 require independent validation.
+
+### Wall-aligned grid row-index safety
+
+The staged grids/grid_inside_wall.f90 also caps a row's point count when
+its connection to the adjacent row starts at a nonzero i_start offset.
+Upstream computed the element count from the two unadjusted row lengths, even
+though the element map indexed the previous row after that offset. On
+narrowing or shifting wall contours this could address a node beyond the
+previous row and leave an uninitialised elm_node_index entry, causing a
+segmentation fault during initial-grid conversion. The patch limits the
+current row to the number of nodes available after the offset and reports
+each adjustment in the JOREK log. It does not alter the supplied wall contour
+or equilibrium profiles.
 
 ### OpenADAS paths in VTK workers
 

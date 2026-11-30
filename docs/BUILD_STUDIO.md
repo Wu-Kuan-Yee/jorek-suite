@@ -103,8 +103,26 @@ The available feature switches and their default states are read from
 src/jorek.py. The GUI emits only overrides that differ from those defaults.
 For a selected model, family-extension controls are read from its model
 settings file; the GUI emits --family-toggle overrides only when a value
-differs from the source default. Hard-coded parameter grids and maxima are
-passed to the existing CLI; they are not interpreted by a second planner.
+differs from the source default.
+
+The Compile-time parameters group discovers the hard-coded integer parameter
+names from the builder catalogue and reads their default values from the
+selected JOREK checkout's models/mod_settings.f90. A blank field inherits the
+source default; an explicit value is passed through the existing --set option.
+The mesh/memory capacities (n_nodes_max, n_elements_max, n_boundary_max and
+n_pieces_max) are presented separately from toroidal/spectral parameters.
+Parameter presets can be imported from and exported to versioned JSON files.
+The existing Cartesian parameter grid and maximum-value expansion remain
+available and are passed to the same CLI planner.
+
+The suite builder applies these overrides to the staged
+models/mod_settings.f90 through src/jorek.py's patch_settings() routine. It
+does not invoke the upstream JOREK util/config.sh script. The full effective
+parameter set is included in each variant's build log and in the variant
+build key, so changing a compile-time parameter selects a distinct cached
+variant. Local and remote builds use the same build arguments; remote profile
+overrides may optionally provide a compile_time_params object to replace
+individual values in the local configuration.
 
 ### Advanced
 

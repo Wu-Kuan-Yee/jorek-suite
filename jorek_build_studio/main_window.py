@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QIntValidator, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -39,6 +39,9 @@ from .config import (
 )
 from .legacy import import_legacy_text
 from .stage_logs import StageLogDialog
+from .compile_parameters import (
+    PARAMETER_GROUPS, load_parameter_preset, save_parameter_preset,
+)
 from .remote import (
     RemoteProfileError, build_remote_command, build_remote_task_command, connection_test_command,
     parse_remote_overrides, remote_artifact_path, remote_repo_path,
@@ -92,6 +95,7 @@ class MainWindow(QMainWindow):
         self.feature_checks: Dict[str, QCheckBox] = {}
         self.family_checks: Dict[str, QCheckBox] = {}
         self.extra_checks: Dict[str, QCheckBox] = {}
+        self.compile_time_parameter_edits: Dict[str, QLineEdit] = {}
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.readyReadStandardOutput.connect(self._read_process_output)
@@ -267,7 +271,26 @@ class MainWindow(QMainWindow):
         )
         self.family_layout.addWidget(self.family_hint, 0, 0, 1, 3)
 
-        parameters = QGroupBox("Hard-coded integer parameters")
+        compile_time_group = QGroupBox("Compile-time parameters")
+        compile_time_layout = QVBoxLayout(compile_time_group)
+        compile_time_note = QLabel(
+            "Blank fields inherit the selected JOREK source defaults. These are compile-time "
+            "constants, not runtime namelist settings. Explicit values are applied to the "
+            "staged models/mod_settings.f90 before compiling each variant."
+        )
+        compile_time_note.setWordWrap(True)
+        compile_time_layout.addWidget(compile_time_note)
+        self.compile_time_parameter_container = QVBoxLayout()
+        compile_time_layout.addLayout(self.compile_time_parameter_container)
+        preset_buttons = QHBoxLayout()
+        preset_buttons.addWidget(_button(
+            "Import parameter preset…", self._import_compile_time_parameter_preset, compile_time_group))
+        preset_buttons.addWidget(_button(
+            "Export parameter preset…", self._export_compile_time_parameter_preset, compile_time_group))
+        preset_buttons.addStretch(1)
+        compile_time_layout.addLayout(preset_buttons)
+
+        parameters = QGroupBox("Parameter matrix and advanced overrides")
         parameter_form = QFormLayout(parameters)
         self.param_grid_edit = QPlainTextEdit()
         self.param_max_edit = QPlainTextEdit()
@@ -277,10 +300,10 @@ class MainWindow(QMainWindow):
             editor.setPlaceholderText("One NAME=VALUE expression per line")
         self.param_grid_edit.setPlaceholderText("n_tor=1,3,5\nn_plane=8,16,32")
         self.param_max_edit.setPlaceholderText("n_tor=17\nn_plane=64")
-        self.set_params_edit.setPlaceholderText("n_order=5")
+        self.set_params_edit.setPlaceholderText("For less common parameters: n_order=5")
         parameter_form.addRow("Cartesian parameter grid", self.param_grid_edit)
         parameter_form.addRow("Maximum-value expansion", self.param_max_edit)
-        parameter_form.addRow("Fixed overrides", self.set_params_edit)
+        parameter_form.addRow("Additional fixed overrides (advanced)", self.set_params_edit)
 
         switches = QGroupBox("Build policy")
         switch_layout = QGridLayout(switches)
@@ -303,7 +326,7 @@ class MainWindow(QMainWindow):
 
         # Use one page-level scrollbar instead of squeezing two splitter panes.
         # Each group therefore retains its natural size and remains fully usable.
-        for widget in (general, feature_group, self.family_group, parameters, switches):
+        for widget in (general, feature_group, self.family_group, compile_time_group, parameters, switches):
             outer.addWidget(widget)
         outer.addStretch(1)
         page.setWidget(content)
@@ -688,7 +711,13 @@ class MainWindow(QMainWindow):
         remote_cfg["dep_prefixes"] = []
         remote_cfg["sources"] = ""
         try:
-            remote_cfg.update(parse_remote_overrides(profile.get("remote_overrides", "")))
+            remote_overrides = parse_remote_overrides(profile.get("remote_overrides", ""))
+            remote_compile_params = remote_overrides.pop("compile_time_params", None)
+            remote_cfg.update(remote_overrides)
+            if remote_compile_params is not None:
+                merged_compile_params = dict(remote_cfg.get("compile_time_params") or {})
+                merged_compile_params.update(remote_compile_params)
+                remote_cfg["compile_time_params"] = merged_compile_params
         except RemoteProfileError as exc:
             QMessageBox.warning(self, APP_TITLE, str(exc))
             return None
@@ -782,6 +811,11 @@ class MainWindow(QMainWindow):
             "download_command": shlex.join([plan["scp"]] + plan["download_args"]),
             "cleanup_command": shlex.join([plan["ssh"]] + plan["cleanup_args"]),
             "remote_overrides": profile.get("remote_overrides", ""),
+            "compile_time_parameter_overrides": plan["remote_config"].get("compile_time_params", {}),
+            "parameter_application": (
+                "Explicit values are passed through --set and applied by the suite builder "
+                "to staged models/mod_settings.f90. Blank values inherit the pinned source defaults."
+            ),
             "effective_build_configuration": plan["remote_config"],
             "automatic_defaults": (
                 "Unset compiler and prefix fields are auto-detected on the remote host. "
@@ -1511,6 +1545,7 @@ class MainWindow(QMainWindow):
             "param_grid": self.param_grid_edit.toPlainText(),
             "param_max": self.param_max_edit.toPlainText(),
             "set_params": self.set_params_edit.toPlainText(),
+            "compile_time_params": self._compile_time_params_from_widgets(),
             "dep_action": self.dep_action_combo.currentText(),
             "dep_only": self.dep_only_edit.text().strip(),
             "bootstrap_with_deps": self.bootstrap_deps_check.isChecked(),
@@ -1541,6 +1576,121 @@ class MainWindow(QMainWindow):
         for key, check in self.extra_checks.items():
             cfg[key] = check.isChecked()
         return normalize_config(cfg)
+
+    def _compile_time_params_from_widgets(self) -> Dict[str, Any]:
+        parameters: Dict[str, Any] = {}
+        for name, editor in self.compile_time_parameter_edits.items():
+            raw = editor.text().strip()
+            if not raw:
+                continue
+            parameters[name] = int(raw) if raw.isdigit() else raw
+        return parameters
+
+    def _populate_compile_time_parameter_controls(self, metadata: List[Dict[str, Any]]) -> None:
+        current = self._compile_time_params_from_widgets()
+        saved = self.config.get("compile_time_params") or {}
+        if isinstance(saved, dict):
+            for name, value in saved.items():
+                current.setdefault(str(name), value)
+
+        while self.compile_time_parameter_container.count():
+            item = self.compile_time_parameter_container.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        self.compile_time_parameter_edits.clear()
+
+        by_name = {
+            str(item.get("name")): item for item in metadata
+            if isinstance(item, dict) and item.get("name")
+        }
+        if not by_name:
+            hint = QLabel("No hard-coded integer parameters were discovered in the selected build driver.")
+            hint.setWordWrap(True)
+            self.compile_time_parameter_container.addWidget(hint)
+            return
+
+        grouped_names = set()
+        for group_title, names in PARAMETER_GROUPS:
+            selected = [name for name in names if name in by_name]
+            if not selected:
+                continue
+            group = QGroupBox(group_title)
+            form = QFormLayout(group)
+            for name in selected:
+                item = by_name[name]
+                default = item.get("default")
+                editor = QLineEdit()
+                editor.setValidator(QIntValidator(0 if name == "l_pol_domm" else 1, 2147483647, editor))
+                editor.setClearButtonEnabled(True)
+                editor.setPlaceholderText(
+                    "Source default: %s (leave blank to inherit)" % default
+                    if default is not None else "Leave blank to inherit source default"
+                )
+                editor.setToolTip(
+                    "Compile-time integer constant. Blank means use the selected JOREK "
+                    "source default%s." % (" (%s)" % default if default is not None else "")
+                )
+                if name in current:
+                    editor.setText(str(current[name]))
+                form.addRow(name, editor)
+                self.compile_time_parameter_edits[name] = editor
+                grouped_names.add(name)
+            self.compile_time_parameter_container.addWidget(group)
+
+        other_names = [name for name in by_name if name not in grouped_names]
+        if other_names:
+            group = QGroupBox("Other discovered parameters")
+            form = QFormLayout(group)
+            for name in other_names:
+                item = by_name[name]
+                default = item.get("default")
+                editor = QLineEdit()
+                editor.setValidator(QIntValidator(1, 2147483647, editor))
+                editor.setClearButtonEnabled(True)
+                editor.setPlaceholderText(
+                    "Source default: %s (leave blank to inherit)" % default
+                    if default is not None else "Leave blank to inherit source default"
+                )
+                editor.setToolTip("Compile-time integer constant; blank inherits the source default.")
+                if name in current:
+                    editor.setText(str(current[name]))
+                form.addRow(name, editor)
+                self.compile_time_parameter_edits[name] = editor
+            self.compile_time_parameter_container.addWidget(group)
+
+    def _import_compile_time_parameter_preset(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import compile-time parameter preset", "", "JSON files (*.json);;All files (*)")
+        if not path:
+            return
+        known_names = set(self.compile_time_parameter_edits)
+        try:
+            parameters = load_parameter_preset(Path(path), known_names=known_names)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_TITLE, str(exc))
+            return
+        for editor in self.compile_time_parameter_edits.values():
+            editor.clear()
+        for name, value in parameters.items():
+            self.compile_time_parameter_edits[name].setText(str(value))
+        self.config["compile_time_params"] = parameters
+        self.statusBar().showMessage(
+            "Imported %d compile-time parameter overrides" % len(parameters), 5000)
+
+    def _export_compile_time_parameter_preset(self) -> None:
+        parameters = self._compile_time_params_from_widgets()
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export compile-time parameter preset", "jorek-compile-time-parameters.json",
+            "JSON files (*.json);;All files (*)")
+        if not path:
+            return
+        try:
+            target = save_parameter_preset(Path(path), parameters)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_TITLE, str(exc))
+            return
+        self.statusBar().showMessage("Exported parameter preset: %s" % target, 7000)
 
     @staticmethod
     def _set_combo_text(combo: QComboBox, value: str) -> None:
@@ -1587,6 +1737,7 @@ class MainWindow(QMainWindow):
             self.overview_text.setPlainText("Checkout inspection failed:\n%s" % exc)
             return
         self.catalog = catalog
+        self._populate_compile_time_parameter_controls(catalog.get("hardcoded_params", []))
         current_model = (self.model_combo.currentData() or self.model_combo.currentText()
                         or self.config.get("model", "303"))
         self.model_combo.clear()
@@ -1625,6 +1776,7 @@ class MainWindow(QMainWindow):
             "model_count": len(catalog["models"]),
             "feature_count": len(catalog["features"]),
             "dependency_count": len(catalog["dependencies"]),
+            "compile_time_parameter_count": len(catalog.get("hardcoded_params", [])),
         }
         self.overview_text.setPlainText(
             "Build driver: {build_script}\n"
@@ -1632,7 +1784,8 @@ class MainWindow(QMainWindow):
             "Python: {python}\n"
             "Models discovered: {model_count}\n"
             "Compile-time feature switches: {feature_count}\n"
-            "Dependency recipes: {dependency_count}\n\n"
+            "Dependency recipes: {dependency_count}\n"
+            "Compile-time integer parameters: {compile_time_parameter_count}\n\n"
             "The model and dependency catalogues are read from the selected "
             "checkout. No build has been started.".format(**report)
         )

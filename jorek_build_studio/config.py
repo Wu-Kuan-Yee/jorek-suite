@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .compile_parameters import validate_parameter_overrides
+
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "build_script": "",
@@ -49,6 +51,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "param_grid": "",
     "param_max": "",
     "set_params": "",
+    "compile_time_params": {},
     "output": "",
     "compression": 9,
     "feature_states": {},
@@ -102,6 +105,10 @@ def normalize_config(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     result["feature_defaults"] = dict(result.get("feature_defaults") or {})
     result["family_toggle_states"] = dict(result.get("family_toggle_states") or {})
     result["family_toggle_defaults"] = dict(result.get("family_toggle_defaults") or {})
+    compile_time_params = result.get("compile_time_params", {})
+    result["compile_time_params"] = (
+        dict(compile_time_params) if isinstance(compile_time_params, dict) else compile_time_params
+    )
     result["remote_profiles"] = [dict(item) for item in (result.get("remote_profiles") or [])
                                  if isinstance(item, dict)]
     result["active_remote_profile"] = str(result.get("active_remote_profile") or "")
@@ -175,6 +182,36 @@ def _add_pairs(argv: List[str], option: str, value: Any) -> None:
         if not name.strip() or not raw.strip():
             raise ValueError("%s expects a non-empty NAME and VALUE, got %r" % (option, item))
         argv.extend([option, item])
+
+
+def _fixed_parameter_items(config: Dict[str, Any]) -> List[str]:
+    """Merge the dedicated parameter controls with legacy advanced overrides."""
+    parameters = config.get("compile_time_params") or {}
+    if not isinstance(parameters, dict):
+        raise ValueError("Compile-time parameter overrides must be a name/value object.")
+    errors = validate_parameter_overrides(parameters)
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    items = ["%s=%s" % (name, value) for name, value in sorted(parameters.items())]
+    seen = {item.split("=", 1)[0].strip() for item in items}
+    for item in _lines(config.get("set_params")):
+        if "=" not in item:
+            raise ValueError("Additional fixed overrides expect NAME=VALUE, got %r" % item)
+        name = item.split("=", 1)[0].strip()
+        if name in seen:
+            raise ValueError(
+                "Compile-time parameter %s is specified in both the dedicated controls "
+                "and additional fixed overrides." % name
+            )
+        seen.add(name)
+        items.append(item)
+    return items
+
+
+def _append_fixed_parameter_overrides(argv: List[str], config: Dict[str, Any]) -> None:
+    for item in _fixed_parameter_items(config):
+        argv.extend(["--set", item])
 
 
 def global_arguments(config: Dict[str, Any]) -> List[str]:
@@ -266,7 +303,7 @@ def build_arguments(config: Dict[str, Any], command: Optional[str] = None) -> Li
             argv.append("--debug")
         _add_pairs(argv, "--param-grid", cfg.get("param_grid"))
         _add_pairs(argv, "--param-max", cfg.get("param_max"))
-        _add_pairs(argv, "--set", cfg.get("set_params"))
+        _append_fixed_parameter_overrides(argv, cfg)
         return argv
     if action not in ("build", "dist", "full"):
         raise ValueError("Unsupported build command: %s" % action)
@@ -285,7 +322,7 @@ def build_arguments(config: Dict[str, Any], command: Optional[str] = None) -> Li
             argv.append("--debug")
         _add_pairs(argv, "--param-grid", cfg.get("param_grid"))
         _add_pairs(argv, "--param-max", cfg.get("param_max"))
-        _add_pairs(argv, "--set", cfg.get("set_params"))
+        _append_fixed_parameter_overrides(argv, cfg)
     else:
         matrix = cfg["matrix"]
         if cfg.get("model") == "all" and matrix == "one":
@@ -300,7 +337,7 @@ def build_arguments(config: Dict[str, Any], command: Optional[str] = None) -> Li
             argv.append("--debug")
         _add_pairs(argv, "--param-grid", cfg.get("param_grid"))
         _add_pairs(argv, "--param-max", cfg.get("param_max"))
-        _add_pairs(argv, "--set", cfg.get("set_params"))
+        _append_fixed_parameter_overrides(argv, cfg)
     if action == "full":
         if cfg.get("solver_prefix"):
             argv.extend(["--solver-prefix", str(cfg["solver_prefix"])])
@@ -380,7 +417,31 @@ def validate_config(config: Dict[str, Any], require_source: bool = False) -> Lis
     overlap = grid_names & max_names
     if overlap:
         errors.append("A parameter cannot use both grid and maximum: %s" % ", ".join(sorted(overlap)))
+    compile_time_params = cfg.get("compile_time_params", {})
+    if not isinstance(compile_time_params, dict):
+        errors.append("Compile-time parameter overrides must be a name/value object.")
+        compile_time_params = {}
+    else:
+        errors.extend(validate_parameter_overrides(compile_time_params))
+    compile_names = {str(name).strip() for name in compile_time_params}
     for item in _lines(cfg.get("set_params")):
         if "=" not in item:
-            errors.append("Parameter override expects NAME=VALUE: %s" % item)
+            errors.append("Additional parameter override expects NAME=VALUE: %s" % item)
+            continue
+        name, value = item.split("=", 1)
+        name = name.strip()
+        if not name or not value.strip():
+            errors.append("Additional parameter override has an empty name or value: %s" % item)
+        if name in compile_names:
+            errors.append(
+                "Compile-time parameter %s is specified in both the dedicated controls "
+                "and additional fixed overrides." % name
+            )
+    matrix_names = grid_names | max_names
+    fixed_matrix_overlap = compile_names & matrix_names
+    if fixed_matrix_overlap:
+        errors.append(
+            "A compile-time fixed override cannot also be varied by the parameter matrix: %s" %
+            ", ".join(sorted(fixed_matrix_overlap))
+        )
     return errors
