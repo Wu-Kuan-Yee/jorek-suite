@@ -197,7 +197,7 @@ def parse_makefile_programs(root: Path) -> List[str]:
     match = re.search(r"(?ms)^most:\s*(.*?)(?=^\S|\Z)", text)
     if not match:
         return []
-    body = match.group(1).replace("\\\n", " ")
+    body = match.group(1).replace("\\n", " ")
     return re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", body)
 
 
@@ -221,7 +221,7 @@ def parse_makefile_dirs(root: Path, model: str) -> List[str]:
     match = re.search(r"(?ms)^DIRS\s*:=\s*(.*?)(?=^[A-Za-z_$]|\Z)", text)
     if not match:
         return ["."]
-    body = match.group(1).replace("\\\n", " ")
+    body = match.group(1).replace("\\n", " ")
     body = body.replace("$(MODEL)", "model" + model)
     dirs = []
     for token in body.split():
@@ -492,8 +492,8 @@ def _apply_coronal_debug_denormal_fix(source: Path, spec: VariantSpec) -> None:
         return
 
     pattern = re.compile(
-        r"(?m)^([ \\t]*FLAGS[ \\t]*\\+=[ \\t]*)"
-        r"-ffpe-trap=invalid,zero,overflow,denormal([ \\t]*(?:#.*)?)$"
+        r"(?m)^([ \t]*FLAGS[ \t]*\+=[ \t]*)"
+        r"-ffpe-trap=invalid,zero,overflow,denormal([ \t]*(?:#.*)?)$"
     )
     matches = list(pattern.finditer(text))
     if len(matches) == 0:
@@ -510,13 +510,13 @@ def _apply_coronal_debug_denormal_fix(source: Path, spec: VariantSpec) -> None:
         )
 
     match = matches[0]
-    indent_match = re.match(r"[ \\t]*", match.group(1))
+    indent_match = re.match(r"[ \t]*", match.group(1))
     indent = indent_match.group(0) if indent_match else ""
     replacement = (
         match.group(1)
         + "-ffpe-trap=invalid,zero,overflow"
         + match.group(2)
-        + "\\n"
+        + "\n"
         + indent
         + marker
     )
