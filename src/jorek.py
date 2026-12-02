@@ -895,16 +895,16 @@ def _apply_axis_jacobian_safety_fix(source: Path) -> None:
         marker = "JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1"
         if marker not in text:
             declaration_old = (
-                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\\n"
-                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\\n"
+                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
+                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
             )
             declaration_new = (
-                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\\n"
-                "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\\n"
-                "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\\n"
-                "integer :: axis_node_count, axis_node_ref, axis_vertex\\n"
-                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\\n"
-                "logical :: axis_nodes_coincident\\n"
+                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
+                "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\n"
+                "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\n"
+                "integer :: axis_node_count, axis_node_ref, axis_vertex\n"
+                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
+                "logical :: axis_nodes_coincident\n"
             )
             if declaration_old not in text or text.count(declaration_old) != 1:
                 raise BuildError(
@@ -913,9 +913,9 @@ def _apply_axis_jacobian_safety_fix(source: Path) -> None:
             text = text.replace(declaration_old, declaration_new, 1)
 
             init_anchor = (
-                "ifail        = 1\\n"
-                "ij_axis      = 1 \\n"
-                "psi_axis     = 1.d20\\n"
+                "ifail        = 1\n"
+                "ij_axis      = 1 \n"
+                "psi_axis     = 1.d20\n"
             )
             axis_node_block = r"""
 ! JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1
@@ -1056,11 +1056,11 @@ endif"""
         marker = "! JOREK_SUITE_AXIS_CALL_STATUS_V1"
         if marker not in text:
             declaration_old = (
-                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\\n"
+                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\n"
             )
             declaration_new = (
-                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\\n"
-                "integer             :: ifail_axis, ifail_xpoint\\n"
+                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\n"
+                "integer             :: ifail_axis, ifail_xpoint\n"
             )
             if declaration_old not in text or text.count(declaration_old) != 1:
                 raise BuildError(
@@ -1068,8 +1068,8 @@ endif"""
                 )
 
             call_old = (
-                "call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail)\\n"
-                "\\n"
+                "call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail)\n"
+                "\n"
                 "call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail)"
             )
             call_start_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
