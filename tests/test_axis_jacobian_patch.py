@@ -24,7 +24,7 @@ class AxisJacobianPatchTests(unittest.TestCase):
                 "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
                 "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
                 "ifail        = 1\nij_axis      = 1 \npsi_axis     = 1.d20\n"
-                + """  if (ifail .ne. 0 ) then      ! --- If Newton's method failed, exclude element in next search
+                + """  if (ifail .ne. 0 ) then      ! --- if Newton's method failed, exclude element in next search
     include_pt(i_elm_axis,:,:) = .false.
   else
     found_axis = .true.

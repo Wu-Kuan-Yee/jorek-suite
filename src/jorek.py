@@ -672,7 +672,7 @@ def _apply_core_flux_crossing_fix(source: Path) -> None:
     crossing_text = read_text(crossing_path)
     marker = "JOREK_SUITE_CORE_CROSSING_SELECTION_V1"
     if marker not in crossing_text:
-        if "subroutine find_crossing_on_surface_piece" not in crossing_text:
+        if "call find_crossing_on_surface_piece" not in crossing_text:
             raise BuildError(
                 "cannot apply core-crossing fix: find_crossing.f90 does not "
                 "contain the expected surface-piece solver"
@@ -894,23 +894,21 @@ def _apply_axis_jacobian_safety_fix(source: Path) -> None:
         text = read_text(axis_path)
         marker = "JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1"
         if marker not in text:
-            declaration_old = (
-                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
-                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
-            )
+            declaration_old = "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\\n"
             declaration_new = (
-                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
-                "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\n"
-                "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\n"
-                "integer :: axis_node_count, axis_node_ref\n"
-                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
-                "logical :: axis_nodes_coincident\n"
+                declaration_old
+                + "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\\n"
+                + "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\\n"
+                + "integer :: axis_node_count, axis_node_ref\\n"
             )
-            if declaration_old not in text or text.count(declaration_old) != 1:
+            logical_old = "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\\n"
+            logical_new = logical_old + "logical :: axis_nodes_coincident\\n"
+            if text.count(declaration_old) != 1 or text.count(logical_old) != 1:
                 raise BuildError(
                     "cannot apply axis-node fix: diagnostics/find_axis.f90 local declarations changed"
                 )
             text = text.replace(declaration_old, declaration_new, 1)
+            text = text.replace(logical_old, logical_new, 1)
 
             init_anchor = (
                 "ifail        = 1\n"
@@ -991,7 +989,7 @@ endif
                 )
             text = text.replace(init_anchor, init_anchor + axis_node_block, 1)
 
-            candidate_old = """  if (ifail .ne. 0 ) then      ! --- If Newton's method failed, exclude element in next search
+            candidate_old = """  if (ifail .ne. 0 ) then      ! --- if Newton's method failed, exclude element in next search
     include_pt(i_elm_axis,:,:) = .false.
   else
     found_axis = .true.
