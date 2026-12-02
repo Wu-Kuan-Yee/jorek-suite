@@ -98,5 +98,41 @@ enddo""",
             )
 
 
+
+    def test_both_patches_match_pinned_jorek_source_checkout_when_available(self) -> None:
+        upstream = Path("/tmp/jorek-base")
+        if not upstream.is_dir():
+            self.skipTest("pinned JOREK source checkout not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            relative_paths = (
+                "grids/grid_utils/find_crossing.f90",
+                "grids/grid_xpoint.f90",
+                "diagnostics/find_axis.f90",
+                "grids/grid_utils/check_grid.f90",
+            )
+            for relative in relative_paths:
+                source = upstream / relative
+                if not source.is_file():
+                    self.skipTest("pinned JOREK source file missing: %s" % relative)
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+
+            jorek._apply_core_flux_crossing_fix(root)
+            jorek._apply_axis_jacobian_safety_fix(root)
+
+            crossing = (root / relative_paths[0]).read_text(encoding="utf-8")
+            grid = (root / relative_paths[1]).read_text(encoding="utf-8")
+            axis = (root / relative_paths[2]).read_text(encoding="utf-8")
+            check = (root / relative_paths[3]).read_text(encoding="utf-8")
+
+            self.assertIn("JOREK_SUITE_CORE_CROSSING_SELECTION_V1", crossing)
+            self.assertIn("JOREK_SUITE_CORE_FLUX_CROSSING_V1", grid)
+            self.assertIn("JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1", axis)
+            self.assertIn("JOREK_SUITE_AXIS_CALL_STATUS_V1", grid)
+            self.assertIn("JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1", check)
+
+
 if __name__ == "__main__":
     unittest.main()
