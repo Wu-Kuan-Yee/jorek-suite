@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 7
+SOURCE_COMPATIBILITY_REVISION = 8
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -627,6 +627,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
     _apply_xpoint_intersection_guards(source)
     _apply_core_flux_crossing_fix(source)
+    _apply_axis_jacobian_safety_fix(source)
     _apply_inside_wall_row_alignment_fix(source)
     _apply_coronal_debug_denormal_fix(source, spec)
     if spec.model == "306":
@@ -875,6 +876,241 @@ enddo"""
     grid_text = grid_text.replace(declaration_old, declaration_new, 1)
     grid_text = grid_text.replace(loop_old, loop_new, 1)
     write_text(grid_path, grid_text)
+
+
+
+
+def _apply_axis_jacobian_safety_fix(source: Path) -> None:
+    """Recognise the collapsed axis and reject saddle points as magnetic axes.
+
+    On a flux-aligned grid, all nodes on the magnetic axis are explicitly
+    marked and geometrically collapsed to one point.  Use that construction
+    directly instead of running a gradient search on the singular axis ring.
+    On non-collapsed grids, accept a Newton stationary point only when its
+    Hessian is definite; a saddle point is not a magnetic axis.
+    """
+    axis_path = source / "diagnostics" / "find_axis.f90"
+    if axis_path.is_file():
+        text = read_text(axis_path)
+        marker = "JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1"
+        if marker not in text:
+            declaration_old = (
+                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\\n"
+                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\\n"
+            )
+            declaration_new = (
+                "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\\n"
+                "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\\n"
+                "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\\n"
+                "integer :: axis_node_count, axis_node_ref, axis_vertex\\n"
+                "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\\n"
+                "logical :: axis_nodes_coincident\\n"
+            )
+            if declaration_old not in text or text.count(declaration_old) != 1:
+                raise BuildError(
+                    "cannot apply axis-node fix: diagnostics/find_axis.f90 local declarations changed"
+                )
+            text = text.replace(declaration_old, declaration_new, 1)
+
+            init_anchor = (
+                "ifail        = 1\\n"
+                "ij_axis      = 1 \\n"
+                "psi_axis     = 1.d20\\n"
+            )
+            axis_node_block = r"""
+! JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1
+! A flux-aligned grid represents the magnetic axis by coincident axis_node
+! vertices.  The coordinate map is singular at that collapsed ring, so a
+! Newton search in element coordinates can converge to a nearby saddle.
+axis_node_ref = 0
+axis_node_count = 0
+axis_nodes_coincident = .true.
+axis_node_R = 0.d0
+axis_node_Z = 0.d0
+axis_node_psi = 0.d0
+axis_tol = 1.d-10
+psi_tol = 1.d-12
+
+do i=1,node_list%n_nodes
+  if (.not. node_list%node(i)%axis_node) cycle
+  if (.not. allocated(node_list%node(i)%values)) then
+    axis_nodes_coincident = .false.
+    exit
+  endif
+
+  axis_node_count = axis_node_count + 1
+  if (axis_node_ref .eq. 0) then
+    axis_node_ref = i
+    axis_node_R = node_list%node(i)%x(1,1,1)
+    axis_node_Z = node_list%node(i)%x(1,1,2)
+    axis_node_psi = node_list%node(i)%values(1,1,1)
+    axis_tol = 1.d-10 * max(1.d0,abs(axis_node_R),abs(axis_node_Z))
+    psi_tol = 1.d-12 * max(1.d0,abs(axis_node_psi))
+  else
+    if (abs(node_list%node(i)%x(1,1,1)-axis_node_R) .gt. axis_tol) axis_nodes_coincident = .false.
+    if (abs(node_list%node(i)%x(1,1,2)-axis_node_Z) .gt. axis_tol) axis_nodes_coincident = .false.
+    if (abs(node_list%node(i)%values(1,1,1)-axis_node_psi) .gt. psi_tol) axis_nodes_coincident = .false.
+  endif
+enddo
+
+if ((axis_node_count .ge. 4) .and. axis_nodes_coincident) then
+  do i=1,element_list%n_elements
+    do iv=1,4
+      if (element_list%element(i)%vertex(iv) .ne. axis_node_ref) cycle
+
+      i_elm_axis = i
+      select case (iv)
+      case (1)
+        s_axis = 0.d0
+        t_axis = 0.d0
+      case (2)
+        s_axis = 1.d0
+        t_axis = 0.d0
+      case (3)
+        s_axis = 1.d0
+        t_axis = 1.d0
+      case (4)
+        s_axis = 0.d0
+        t_axis = 1.d0
+      end select
+
+      R_axis = axis_node_R
+      Z_axis = axis_node_Z
+      psi_axis = axis_node_psi
+      ifail = 0
+      if (my_id .eq. 0) write(*,'(A,i6,3f14.8)') &
+        ' magnetic axis (collapsed axis nodes) : ',i_elm_axis,R_axis,Z_axis,psi_axis
+      return
+    enddo
+  enddo
+endif
+"""
+            if init_anchor not in text or text.count(init_anchor) != 1:
+                raise BuildError(
+                    "cannot apply axis-node fix: diagnostics/find_axis.f90 initialisation block changed"
+                )
+            text = text.replace(init_anchor, init_anchor + axis_node_block, 1)
+
+            candidate_old = """  if (ifail .ne. 0 ) then      ! --- If Newton's method failed, exclude element in next search
+    include_pt(i_elm_axis,:,:) = .false.
+  else
+    found_axis = .true.
+    s_axis     = s
+    t_axis     = t
+    exit
+  endif"""
+            candidate_new = """  if (ifail .ne. 0 ) then      ! --- If Newton's method failed, exclude element in next search
+    include_pt(i_elm_axis,:,:) = .false.
+  else
+    ! A stationary saddle is an X-point, not a magnetic axis.  At a true
+    ! extremum the Hessian determinant in (s,t) is positive; its sign is
+    ! invariant under a nonsingular coordinate transformation.
+    call interp(node_list,element_list,i_elm_axis,1,1,s,t,P,P_s,P_t,P_st,P_ss,P_tt)
+    call interp_RZ(node_list,element_list,i_elm_axis,s,t,R,R_s,R_t,Z,Z_s,Z_t)
+    coord_jacobian = R_s*Z_t - R_t*Z_s
+    det_hessian = P_ss*P_tt - P_st*P_st
+    hessian_scale = max(abs(P_ss*P_tt),P_st*P_st)
+    grad_tol = 1.d-12 * max(1.d0,abs(P))
+
+    if ((abs(P_s)+abs(P_t) .le. grad_tol) .and. (abs(coord_jacobian) .gt. 1.d-20) .and. &
+        (hessian_scale .gt. tiny(1.d0)) .and. &
+        (det_hessian .gt. 100.d0*epsilon(1.d0)*hessian_scale)) then
+      found_axis = .true.
+      s_axis     = s
+      t_axis     = t
+      exit
+    else
+      ! Exclude this Gaussian starting point only: another point in the same
+      ! element may converge to the actual extremum.
+      include_pt(i_elm_axis,min_indices(2),min_indices(3)) = .false.
+      ifail = 1
+    endif
+  endif"""
+            if candidate_old not in text or text.count(candidate_old) != 1:
+                raise BuildError(
+                    "cannot apply extremum check: diagnostics/find_axis.f90 Newton result block changed"
+                )
+            text = text.replace(candidate_old, candidate_new, 1)
+
+            fallback_old = """if (.not. found_axis) then    ! --- if all the attempts to find axis failed, the axis is the initial solution
+  s_axis     = s_axis_init
+  t_axis     = t_axis_init
+  i_elm_axis = i_elm_axis_init
+endif"""
+            fallback_new = """if (.not. found_axis) then    ! --- if all the attempts to find axis failed, the axis is the initial solution
+  s_axis     = s_axis_init
+  t_axis     = t_axis_init
+  i_elm_axis = i_elm_axis_init
+  ifail      = 1
+endif"""
+            if fallback_old not in text or text.count(fallback_old) != 1:
+                raise BuildError(
+                    "cannot apply extremum check: diagnostics/find_axis.f90 fallback block changed"
+                )
+            text = text.replace(fallback_old, fallback_new, 1)
+            write_text(axis_path, text)
+
+    grid_path = source / "grids" / "grid_xpoint.f90"
+    if grid_path.is_file():
+        text = read_text(grid_path)
+        marker = "! JOREK_SUITE_AXIS_CALL_STATUS_V1"
+        if marker not in text:
+            declaration_old = (
+                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\\n"
+            )
+            declaration_new = (
+                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\\n"
+                "integer             :: ifail_axis, ifail_xpoint\\n"
+            )
+            if declaration_old not in text or text.count(declaration_old) != 1:
+                raise BuildError(
+                    "cannot apply axis-call status fix: grids/grid_xpoint.f90 error-code declaration changed"
+                )
+
+            call_old = (
+                "call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail)\\n"
+                "\\n"
+                "call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail)"
+            )
+            call_start_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
+call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail_axis)
+if (ifail_axis .ne. 0) write(*,*) ' WARNING in grid_xpoint: initial magnetic-axis search did not converge; fallback will be checked after grid construction'
+call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail_xpoint)"""
+            call_end_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
+call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail_axis)
+if (ifail_axis .ne. 0) then
+  write(*,*) ' ERROR in grid_xpoint: final grid has no verified collapsed magnetic axis'
+  stop
+endif
+call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail_xpoint)"""
+
+            if declaration_old not in text or text.count(call_old) != 2:
+                raise BuildError(
+                    "cannot apply axis-call status fix: grids/grid_xpoint.f90 axis/X-point call pairs changed"
+                )
+            text = text.replace(declaration_old, declaration_new, 1)
+            text = text.replace(call_old, call_start_new, 1)
+            text = text.replace(call_old, call_end_new, 1)
+            write_text(grid_path, text)
+
+    check_path = source / "grids" / "grid_utils" / "check_grid.f90"
+    if check_path.is_file():
+        text = read_text(check_path)
+        marker = "JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1"
+        if marker not in text:
+            old = """  if ( xjac_min * xjac_max < 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'"""
+            new = """  ! JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1
+  ! The generated grid has positive orientation; an element with an
+  ! everywhere-negative Jacobian is inverted even if no sign change occurs.
+  if ( xjac_min .le. 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian is non-positive or changes sign inside element!'"""
+            if old not in text or text.count(old) != 1:
+                raise BuildError(
+                    "cannot apply non-positive Jacobian check: check_grid.f90 condition changed"
+                )
+            text = text.replace(old, new, 1)
+            write_text(check_path, text)
 
 
 def _apply_inside_wall_row_alignment_fix(source: Path) -> None:

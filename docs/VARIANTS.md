@@ -144,6 +144,23 @@ and divertor paths retain the upstream crossing routine.
 This fix addresses intersection selection; it does not modify the equilibrium,
 the separatrix, or the supplied wall geometry.
 
+### Collapsed-axis recognition and Jacobian orientation
+
+When a flux-aligned grid marks several vertices as axis nodes and collapses
+them to one coordinate, the staged `find_axis` routine now recognises that
+construction directly. This avoids running a Newton search on the singular
+axis ring and mistaking a nearby stationary saddle for the magnetic axis.
+For non-collapsed grids, a Newton candidate is accepted only when its gradient
+is sufficiently small and its Hessian is definite.
+
+The final X-point grid check keeps the magnetic-axis and X-point failure
+statuses separate. A final grid without a verified collapsed axis is rejected.
+
+The staged `check_grid` also treats a non-positive Jacobian as an error.
+Previously it only detected a sign change within an element, so an element
+whose Jacobian was negative at every sample escaped the check. The expected
+orientation of the generated grid is positive.
+
 ## Hard-coded parameters
 
 The following parameters are rewritten in `models/mod_settings.f90`:
