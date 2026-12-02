@@ -902,7 +902,7 @@ def _apply_axis_jacobian_safety_fix(source: Path) -> None:
                 "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
                 "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\n"
                 "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\n"
-                "integer :: axis_node_count, axis_node_ref, axis_vertex\n"
+                "integer :: axis_node_count, axis_node_ref\n"
                 "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
                 "logical :: axis_nodes_coincident\n"
             )
@@ -1074,7 +1074,10 @@ endif"""
             )
             call_start_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
 call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail_axis)
-if (ifail_axis .ne. 0) write(*,*) ' WARNING in grid_xpoint: initial magnetic-axis search did not converge; fallback will be checked after grid construction'
+if (ifail_axis .ne. 0) then
+  write(*,*) ' WARNING in grid_xpoint: initial magnetic-axis search did not converge'
+  write(*,*) '          fallback will be checked after grid construction'
+endif
 call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail_xpoint)"""
             call_end_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
 call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail_axis)
