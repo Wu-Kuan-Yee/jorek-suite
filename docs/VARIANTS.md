@@ -127,6 +127,23 @@ or equilibrium profiles.
 
 `adas_dir` names a directory rather than an individual `*_file`, so it is not part of the converter's ordinary extra-file list. For each worker, the staged `convert2vtk.sh` resolves this directory relative to the original run directory (or accepts an absolute path), creates a worker-local `adas/` symlink, and rewrites only the worker's private input copy to use `./adas/`. This avoids truncation in the upstream OpenADAS reader's 120-character local filename buffer while leaving the original namelist and ADAS data untouched. The fix is utility-script-only and is reapplied to cached staged source trees without recompiling Fortran objects.
 
+### Core flux-surface crossing selection
+
+For the X-point grid's closed core surfaces, the staged source uses a dedicated
+intersection search rather than accepting the first surface piece that
+converges. The search scans all contour pieces, rejects roots extrapolated
+outside the finite-element or radial-curve parameter ranges, and selects the
+intersection nearest the magnetic axis along the axis-to-edge coordinate line.
+
+The core grid builder also restricts closed surfaces to the inner polar
+coordinate segment. If a valid crossing cannot be found there, grid generation
+stops with the surface and poloidal indices instead of silently falling back
+to an outer segment and connecting a core node to the wrong branch. Open-field
+and divertor paths retain the upstream crossing routine.
+
+This fix addresses intersection selection; it does not modify the equilibrium,
+the separatrix, or the supplied wall geometry.
+
 ## Hard-coded parameters
 
 The following parameters are rewritten in `models/mod_settings.f90`:

@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 6
+SOURCE_COMPATIBILITY_REVISION = 7
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -626,6 +626,7 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
         if "VAR_t" in text:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
     _apply_xpoint_intersection_guards(source)
+    _apply_core_flux_crossing_fix(source)
     _apply_inside_wall_row_alignment_fix(source)
     _apply_coronal_debug_denormal_fix(source, spec)
     if spec.model == "306":
@@ -648,6 +649,233 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
             if marker in text:
                 text = text.replace(marker, marker + declaration, 1)
                 write_text(path, text)
+
+
+
+def _apply_core_flux_crossing_fix(source: Path) -> None:
+    """Select the nearest valid intersection for closed core flux surfaces.
+
+    The legacy find_crossing routine returned the first successful surface
+    piece in storage order.  For a ray from the magnetic axis, that is not
+    necessarily the first physical intersection.  The dedicated strict
+    routine scans every piece, rejects extrapolated roots, and selects the
+    crossing nearest the axis along the radial coordinate line.
+
+    The X-point grid uses this strict path only for closed core surfaces.
+    Other open-field-line and divertor paths retain the legacy behaviour.
+    """
+    crossing_path = source / "grids" / "grid_utils" / "find_crossing.f90"
+    if not crossing_path.is_file():
+        return
+
+    crossing_text = read_text(crossing_path)
+    marker = "JOREK_SUITE_CORE_CROSSING_SELECTION_V1"
+    if marker not in crossing_text:
+        if "subroutine find_crossing_on_surface_piece" not in crossing_text:
+            raise BuildError(
+                "cannot apply core-crossing fix: find_crossing.f90 does not "
+                "contain the expected surface-piece solver"
+            )
+        nearest_routine = r"""
+! JOREK_SUITE_CORE_CROSSING_SELECTION_V1
+!
+! For a core flux surface, a radial coordinate line starts at the magnetic
+! axis (t_tht=-1) and proceeds outwards (t_tht=+1).  A ray can intersect a
+! non-star-shaped or numerically distorted contour more than once.  Do not
+! return the first contour piece in storage order: choose the nearest valid
+! intersection along the radial line.
+subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,Z_c, &
+                                 R_out,Z_out,ielm_flux,r_flux,s_flux,t_tht,ifail,gofast)
+
+  use data_structure
+  implicit none
+
+  type (type_node_list),    intent(in)    :: node_list
+  type (type_element_list), intent(in)    :: element_list
+  type (type_surface_list), intent(in)    :: surface_list
+  integer,                  intent(in)    :: j_surf
+  real*8,                   intent(inout) :: R_c(4), Z_c(4)
+  real*8,                   intent(inout) :: R_out, Z_out
+  integer,                  intent(inout) :: ielm_flux
+  real*8,                   intent(inout) :: r_flux, s_flux, t_tht
+  integer,                  intent(inout) :: ifail
+  logical,                  intent(in)    :: gofast
+
+  integer :: k, ifail_candidate, best_element
+  real*8  :: R_candidate, Z_candidate, r_candidate, s_candidate, t_candidate
+  real*8  :: best_t
+  logical :: found
+
+  real*8, parameter :: segment_tol = 1.d-5
+
+  found = .false.
+  best_t = 1.d99
+  best_element = 0
+  ifail = 99
+  ielm_flux = 0
+
+  if ((R_c(1) .eq. R_c(3)) .and. (Z_c(1) .eq. Z_c(3))) then
+    ifail = 9
+    return
+  endif
+
+  do k=1,surface_list%flux_surfaces(j_surf)%n_pieces
+
+    ifail_candidate = 99
+    R_candidate = 0.d0
+    Z_candidate = 0.d0
+    r_candidate = 0.d0
+    s_candidate = 0.d0
+    t_candidate = 0.d0
+
+    call find_crossing_on_surface_piece(node_list,element_list,surface_list%flux_surfaces(j_surf), &
+                                        k, R_c,Z_c, R_candidate,Z_candidate, &
+                                        r_candidate,s_candidate,t_candidate,ifail_candidate,gofast)
+
+    if (ifail_candidate .ne. 0) cycle
+
+    ! r_flux/s_flux are the local coordinates in the element containing the
+    ! flux-surface piece.  Values outside [0,1] indicate an extrapolated root.
+    if (r_candidate .lt. -segment_tol .or. r_candidate .gt. 1.d0+segment_tol) cycle
+    if (s_candidate .lt. -segment_tol .or. s_candidate .gt. 1.d0+segment_tol) cycle
+
+    ! t_tht is the parameter on the axis-to-edge radial curve.
+    if (t_candidate .lt. -1.d0-segment_tol .or. t_candidate .gt. 1.d0+segment_tol) cycle
+
+    if (t_candidate .lt. best_t) then
+      best_t = t_candidate
+      best_element = surface_list%flux_surfaces(j_surf)%elm(k)
+      R_out = R_candidate
+      Z_out = Z_candidate
+      r_flux = r_candidate
+      s_flux = s_candidate
+      t_tht = t_candidate
+      found = .true.
+    endif
+
+  enddo
+
+  if (found) then
+    ielm_flux = best_element
+    ifail = 0
+  else
+    ielm_flux = 0
+    ifail = 99
+  endif
+
+  return
+end subroutine find_crossing_nearest
+"""
+        crossing_text = crossing_text.rstrip() + "\n\n" + nearest_routine.strip() + "\n"
+        write_text(crossing_path, crossing_text)
+
+    grid_path = source / "grids" / "grid_xpoint.f90"
+    if not grid_path.is_file():
+        return
+
+    grid_text = read_text(grid_path)
+    grid_marker = "! JOREK_SUITE_CORE_FLUX_CROSSING_V1"
+    if grid_marker in grid_text:
+        return
+
+    declaration_old = (
+        "integer             :: i, j, k, l, m, n_psi, n_flux_2, n_open_2, n_tht_2, n_psi_2, i2, j2\n"
+    )
+    declaration_new = (
+        "integer             :: i, j, k, l, m, n_psi, n_flux_2, n_open_2, n_tht_2, n_psi_2, i2, j2, n_piece_try\n"
+    )
+
+    loop_old = """do i=1,n_flux_2+n_open_2
+
+  do j=1, n_tht_2
+
+    do k=1,n_pieces       ! 3 line pieces per coordinate line
+
+      R_cub1d = (/ R_polar(k,1,j), 3.d0/2.d0 *(R_polar(k,2,j)-R_polar(k,1,j)), &
+                   R_polar(k,4,j), 3.d0/2.d0 *(R_polar(k,4,j)-R_polar(k,3,j))  /)
+      Z_cub1d = (/ Z_polar(k,1,j), 3.d0/2.d0 *(Z_polar(k,2,j)-Z_polar(k,1,j)), &
+                   Z_polar(k,4,j), 3.d0/2.d0 *(Z_polar(k,4,j)-Z_polar(k,3,j)) /)
+
+      call find_crossing(node_list,element_list,flux_list,i,R_cub1d,Z_cub1d, &
+                       RR_new(i+1,j),ZZ_new(i+1,j),ielm_flux(i+1,j),s_flux(i+1,j),t_flux(i+1,j),t_tht(i+1,j),ifail,.false.)
+
+
+      if (ifail .eq. 0) then
+        call interp(node_list,element_list,ielm_flux(i+1,j),1,1,s_flux(i+1,j),t_flux(i+1,j),&
+                    PSg1,dPSg1_dr,dPSg1_ds,dPSg1_drs,dPSg1_drr,dPSg1_dss)
+
+        k_cross(i+1,j) = k
+        exit
+      endif
+
+    enddo
+
+    if (ifail .ne. 0) write(*,*) ' WARNING (1) node not found (1) : ',ifail,i,j
+
+  enddo
+
+enddo"""
+    loop_new = """! JOREK_SUITE_CORE_FLUX_CROSSING_V1
+do i=1,n_flux_2+n_open_2
+
+  do j=1, n_tht_2
+
+    ! Closed core surfaces must intersect the axis-to-separatrix segment.
+    ! Do not silently fall through to an outer polar segment if that crossing
+    ! cannot be found: doing so can connect a core node to the opposite side.
+    n_piece_try = n_pieces
+    if (i .le. n_flux_2) n_piece_try = 1
+
+    do k=1,n_piece_try
+
+      R_cub1d = (/ R_polar(k,1,j), 3.d0/2.d0 *(R_polar(k,2,j)-R_polar(k,1,j)), &
+                   R_polar(k,4,j), 3.d0/2.d0 *(R_polar(k,4,j)-R_polar(k,3,j))  /)
+      Z_cub1d = (/ Z_polar(k,1,j), 3.d0/2.d0 *(Z_polar(k,2,j)-Z_polar(k,1,j)), &
+                   Z_polar(k,4,j), 3.d0/2.d0 *(Z_polar(k,4,j)-Z_polar(k,3,j)) /)
+
+      if (i .le. n_flux_2) then
+        call find_crossing_nearest(node_list,element_list,flux_list,i,R_cub1d,Z_cub1d, &
+                       RR_new(i+1,j),ZZ_new(i+1,j),ielm_flux(i+1,j),s_flux(i+1,j),t_flux(i+1,j),t_tht(i+1,j),ifail,.false.)
+      else
+        call find_crossing(node_list,element_list,flux_list,i,R_cub1d,Z_cub1d, &
+                       RR_new(i+1,j),ZZ_new(i+1,j),ielm_flux(i+1,j),s_flux(i+1,j),t_flux(i+1,j),t_tht(i+1,j),ifail,.false.)
+      endif
+
+      if (ifail .eq. 0) then
+        call interp(node_list,element_list,ielm_flux(i+1,j),1,1,s_flux(i+1,j),t_flux(i+1,j),&
+                    PSg1,dPSg1_dr,dPSg1_ds,dPSg1_drs,dPSg1_drr,dPSg1_dss)
+
+        k_cross(i+1,j) = k
+        exit
+      endif
+
+    enddo
+
+    if (ifail .ne. 0) then
+      if (i .le. n_flux_2) then
+        write(*,*) ' ERROR in grid_xpoint: no valid core flux-surface crossing: ',i,j,ifail
+        stop
+      else
+        write(*,*) ' WARNING (1) node not found (1) : ',ifail,i,j
+      endif
+    endif
+
+  enddo
+
+enddo"""
+    if declaration_old not in grid_text or grid_text.count(declaration_old) != 1:
+        raise BuildError(
+            "cannot apply core-crossing fix: grids/grid_xpoint.f90 declaration block changed"
+        )
+    if loop_old not in grid_text or grid_text.count(loop_old) != 1:
+        raise BuildError(
+            "cannot apply core-crossing fix: grids/grid_xpoint.f90 core crossing loop changed"
+        )
+
+    grid_text = grid_text.replace(declaration_old, declaration_new, 1)
+    grid_text = grid_text.replace(loop_old, loop_new, 1)
+    write_text(grid_path, grid_text)
+
 
 def _apply_inside_wall_row_alignment_fix(source: Path) -> None:
     """Keep wall-grid row connections inside the available node ranges.
