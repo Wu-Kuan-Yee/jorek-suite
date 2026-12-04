@@ -157,10 +157,12 @@ is sufficiently small and its Hessian is definite.
 The final X-point grid check keeps the magnetic-axis and X-point failure
 statuses separate. A final grid without a verified collapsed axis is rejected.
 
-The staged `check_grid` also treats a non-positive Jacobian as an error.
-Previously it only detected a sign change within an element, so an element
-whose Jacobian was negative at every sample escaped the check. The expected
-orientation of the generated grid is positive.
+The staged `check_grid` also checks the Jacobian orientation across
+the whole mesh. It rejects sign changes or zeros inside an element and rejects
+an element whose orientation differs from the rest of the mesh. Either global
+orientation is accepted, so a consistently reversed legacy mesh is not
+rejected. This catches isolated negative-orientation cells without imposing
+an arbitrary positive-sign convention.
 
 ## Hard-coded parameters
 

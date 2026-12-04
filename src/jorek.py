@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 9
+SOURCE_COMPATIBILITY_REVISION = 10
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -1111,20 +1111,67 @@ call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm
     check_path = source / "grids" / "grid_utils" / "check_grid.f90"
     if check_path.is_file():
         text = read_text(check_path)
-        marker = "JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1"
+        marker = "JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2"
         if marker not in text:
-            old = """  if ( xjac_min * xjac_max < 0.d0 ) then
-    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'"""
-            new = """  ! JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1
+            declaration_old = "integer             :: ielm, ivert, idof, ms, mt\n"
+            declaration_new = declaration_old + "integer             :: grid_orientation, element_orientation\n"
+            if text.count(declaration_old) != 1:
+                raise BuildError(
+                    "cannot apply Jacobian-orientation fix: check_grid.f90 local declarations changed"
+                )
+            if "integer             :: grid_orientation, element_orientation" not in text:
+                text = text.replace(declaration_old, declaration_new, 1)
+
+            init_old = "problem_found = .false.\n"
+            init_new = init_old + "grid_orientation = 0\n"
+            if text.count(init_old) != 1:
+                raise BuildError(
+                    "cannot apply Jacobian-orientation fix: check_grid.f90 initialisation changed"
+                )
+            if "grid_orientation = 0" not in text:
+                text = text.replace(init_old, init_new, 1)
+
+            legacy = """  ! JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1
   ! The generated grid has positive orientation; an element with an
   ! everywhere-negative Jacobian is inverted even if no sign change occurs.
   if ( xjac_min .le. 0.d0 ) then
     write(*,*) 'ERROR in check_grid: Jacobian is non-positive or changes sign inside element!'"""
-            if old not in text or text.count(old) != 1:
+            original = """  if ( xjac_min * xjac_max < 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'"""
+            replacement = """  ! JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2
+  ! Either global orientation is acceptable, but every element must have a
+  ! nonzero Jacobian with the same orientation as the rest of the mesh.
+  if ( xjac_min * xjac_max < 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  elseif (xjac_min .le. 0.d0 .and. xjac_max .ge. 0.d0) then
+    write(*,*) 'ERROR in check_grid: Jacobian vanishes inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  else
+    element_orientation = 1
+    if (xjac_max .lt. 0.d0) element_orientation = -1
+
+    if (grid_orientation .eq. 0) then
+      grid_orientation = element_orientation
+    elseif (element_orientation .ne. grid_orientation) then
+      write(*,*) 'ERROR in check_grid: element orientation differs from the rest of the mesh!'
+      write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+      write(*,*) xjac_min, xjac_max
+      problem_found = .true.
+    endif
+  endif"""
+            if legacy in text:
+                text = text.replace(legacy, replacement, 1)
+            elif original in text:
+                text = text.replace(original, replacement, 1)
+            else:
                 raise BuildError(
-                    "cannot apply non-positive Jacobian check: check_grid.f90 condition changed"
+                    "cannot apply Jacobian-orientation fix: check_grid.f90 Jacobian condition changed"
                 )
-            text = text.replace(old, new, 1)
             write_text(check_path, text)
 
 

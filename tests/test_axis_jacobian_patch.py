@@ -59,6 +59,9 @@ endif
             check = root / "grids" / "grid_utils" / "check_grid.f90"
             check.parent.mkdir(parents=True)
             check.write_text(
+                "integer             :: ielm, ivert, idof, ms, mt\n"
+                "logical             :: problem_found\n"
+                "problem_found = .false.\n"
                 "  if ( xjac_min * xjac_max < 0.d0 ) then\n"
                 "    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'\n",
                 encoding="utf-8",
@@ -76,8 +79,9 @@ endif
             self.assertIn("JOREK_SUITE_AXIS_CALL_STATUS_V1", grid_text)
             self.assertIn("ifail_axis", grid_text)
             self.assertIn("final grid has no verified collapsed magnetic axis", grid_text)
-            self.assertIn("JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1", check_text)
-            self.assertIn("xjac_min .le. 0.d0", check_text)
+            self.assertIn("JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2", check_text)
+            self.assertIn("grid_orientation = 0", check_text)
+            self.assertIn("element_orientation .ne. grid_orientation", check_text)
 
             first = (axis_text, grid_text, check_text)
             jorek._apply_axis_jacobian_safety_fix(root)
