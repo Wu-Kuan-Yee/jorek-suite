@@ -144,7 +144,10 @@ enddo""",
             self.assertIn("JOREK_SUITE_CORE_FLUX_CROSSING_V1", grid)
             self.assertIn("JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1", axis)
             self.assertIn("JOREK_SUITE_AXIS_CALL_STATUS_V1", grid)
-            self.assertIn("JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1", check)
+            self.assertIn("JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2", check)
+            self.assertIn("grid_orientation = 0", check)
+            self.assertIn("element_orientation .ne. grid_orientation", check)
+            self.assertNotIn("JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1", check)
 
 
 if __name__ == "__main__":
