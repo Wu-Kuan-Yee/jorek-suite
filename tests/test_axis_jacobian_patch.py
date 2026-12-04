@@ -15,6 +15,34 @@ import jorek  # noqa: E402
 
 
 class AxisJacobianPatchTests(unittest.TestCase):
+    def test_legacy_nonpositive_jacobian_patch_is_upgraded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            check = root / "grids" / "grid_utils" / "check_grid.f90"
+            check.parent.mkdir(parents=True)
+            check.write_text(
+                "integer             :: ielm, ivert, idof, ms, mt\n"
+                "logical             :: problem_found\n"
+                "problem_found = .false.\n"
+                "  ! JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1\n"
+                "  ! The generated grid has positive orientation; an element with an\n"
+                "  ! everywhere-negative Jacobian is inverted even if no sign change occurs.\n"
+                "  if ( xjac_min .le. 0.d0 ) then\n"
+                "    write(*,*) 'ERROR in check_grid: Jacobian is non-positive or changes sign inside element!'\n"
+                "    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g\n"
+                "    write(*,*) xjac_min, xjac_max\n"
+                "    problem_found = .true.\n"
+                "  end if\n",
+                encoding="utf-8",
+            )
+            jorek._apply_axis_jacobian_safety_fix(root)
+            result = check.read_text(encoding="utf-8")
+            self.assertIn("JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2", result)
+            self.assertNotIn("JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1", result)
+            self.assertIn("grid_orientation = 0", result)
+            self.assertIn("element_orientation .ne. grid_orientation", result)
+
+
     def test_axis_node_extremum_and_jacobian_guards_are_applied_idempotently(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -63,7 +91,11 @@ endif
                 "logical             :: problem_found\n"
                 "problem_found = .false.\n"
                 "  if ( xjac_min * xjac_max < 0.d0 ) then\n"
-                "    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'\n",
+                "    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'\n"
+                "    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g\n"
+                "    write(*,*) xjac_min, xjac_max\n"
+                "    problem_found = .true.\n"
+                "  end if\n",
                 encoding="utf-8",
             )
 

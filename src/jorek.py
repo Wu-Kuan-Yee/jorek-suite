@@ -1135,9 +1135,17 @@ call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm
   ! The generated grid has positive orientation; an element with an
   ! everywhere-negative Jacobian is inverted even if no sign change occurs.
   if ( xjac_min .le. 0.d0 ) then
-    write(*,*) 'ERROR in check_grid: Jacobian is non-positive or changes sign inside element!'"""
+    write(*,*) 'ERROR in check_grid: Jacobian is non-positive or changes sign inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  end if"""
             original = """  if ( xjac_min * xjac_max < 0.d0 ) then
-    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'"""
+    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  end if"""
             replacement = """  ! JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2
   ! Either global orientation is acceptable, but every element must have a
   ! nonzero Jacobian with the same orientation as the rest of the mesh.
