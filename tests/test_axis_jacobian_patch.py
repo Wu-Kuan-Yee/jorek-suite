@@ -22,6 +22,7 @@ class AxisJacobianPatchTests(unittest.TestCase):
             axis.parent.mkdir(parents=True)
             axis.write_text(
                 "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
+                "real*8  :: R0, Z0, search_radius\n"
                 "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
                 "ifail        = 1\nij_axis      = 1 \npsi_axis     = 1.d20\n"
                 + """  if (ifail .ne. 0 ) then      ! --- if Newton's method failed, exclude element in next search
@@ -70,6 +71,7 @@ endif
 
             self.assertIn("JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1", axis_text)
             self.assertIn("node_list%node(i)%axis_node", axis_text)
+            self.assertIn("deallocate(include_pt, grad_psi)", axis_text)
             self.assertIn("det_hessian .gt.", axis_text)
             self.assertIn("JOREK_SUITE_AXIS_CALL_STATUS_V1", grid_text)
             self.assertIn("ifail_axis", grid_text)

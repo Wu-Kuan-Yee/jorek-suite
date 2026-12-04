@@ -132,8 +132,9 @@ or equilibrium profiles.
 For the X-point grid's closed core surfaces, the staged source uses a dedicated
 intersection search rather than accepting the first surface piece that
 converges. The search scans all contour pieces, rejects roots extrapolated
-outside the finite-element or radial-curve parameter ranges, and selects the
-intersection nearest the magnetic axis along the axis-to-edge coordinate line.
+outside the finite-element or radial-curve parameter ranges, recomputes the
+intersection residual from both curves, and selects the valid intersection
+nearest the magnetic axis along the axis-to-edge coordinate line.
 
 The core grid builder also restricts closed surfaces to the inner polar
 coordinate segment. If a valid crossing cannot be found there, grid generation

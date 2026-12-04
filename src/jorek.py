@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 8
+SOURCE_COMPATIBILITY_REVISION = 9
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -683,12 +683,13 @@ def _apply_core_flux_crossing_fix(source: Path) -> None:
 ! For a core flux surface, a radial coordinate line starts at the magnetic
 ! axis (t_tht=-1) and proceeds outwards (t_tht=+1).  A ray can intersect a
 ! non-star-shaped or numerically distorted contour more than once.  Do not
-! return the first contour piece in storage order: choose the nearest valid
-! intersection along the radial line.
+! return the first contour piece in storage order: choose the intersection
+! nearest the axis, and reject extrapolated or unconverged intersections.
 subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,Z_c, &
                                  R_out,Z_out,ielm_flux,r_flux,s_flux,t_tht,ifail,gofast)
 
   use data_structure
+  use mod_interp, only: interp_RZ
   implicit none
 
   type (type_node_list),    intent(in)    :: node_list
@@ -702,12 +703,13 @@ subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,
   integer,                  intent(inout) :: ifail
   logical,                  intent(in)    :: gofast
 
-  integer :: k, ifail_candidate, best_element
+  integer :: k, ifail_candidate, best_element, candidate_element
   real*8  :: R_candidate, Z_candidate, r_candidate, s_candidate, t_candidate
-  real*8  :: best_t
+  real*8  :: R_flux, Z_flux, R_line, Z_line, dummy, residual, best_t
   logical :: found
 
   real*8, parameter :: segment_tol = 1.d-5
+  real*8, parameter :: crossing_tol = 1.d-6
 
   found = .false.
   best_t = 1.d99
@@ -735,17 +737,28 @@ subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,
 
     if (ifail_candidate .ne. 0) cycle
 
-    ! r_flux/s_flux are the local coordinates in the element containing the
-    ! flux-surface piece.  Values outside [0,1] indicate an extrapolated root.
+    ! r_flux/s_flux are local element coordinates. Reject extrapolated roots.
     if (r_candidate .lt. -segment_tol .or. r_candidate .gt. 1.d0+segment_tol) cycle
     if (s_candidate .lt. -segment_tol .or. s_candidate .gt. 1.d0+segment_tol) cycle
 
-    ! t_tht is the parameter on the axis-to-edge radial curve.
+    ! t_tht parameterises the axis-to-separatrix radial curve.
     if (t_candidate .lt. -1.d0-segment_tol .or. t_candidate .gt. 1.d0+segment_tol) cycle
 
+    ! The legacy piece solver can also report success when the Newton step is
+    ! small even if the two curves have not actually converged. Re-evaluate
+    ! both curves at the returned parameters and require the same physical
+    ! residual tolerance used by its endpoint test.
+    candidate_element = surface_list%flux_surfaces(j_surf)%elm(k)
+    call interp_RZ(node_list,element_list,candidate_element,r_candidate,s_candidate,R_flux,Z_flux)
+    call CUB1D(R_c(1),R_c(2),R_c(3),R_c(4),t_candidate,R_line,dummy)
+    call CUB1D(Z_c(1),Z_c(2),Z_c(3),Z_c(4),t_candidate,Z_line,dummy)
+    residual = sqrt((R_flux-R_line)**2 + (Z_flux-Z_line)**2)
+    if (residual .gt. crossing_tol) cycle
+
+    ! The first endpoint of polar segment 1 is the magnetic axis (t_tht=-1).
     if (t_candidate .lt. best_t) then
       best_t = t_candidate
-      best_element = surface_list%flux_surfaces(j_surf)%elm(k)
+      best_element = candidate_element
       R_out = R_candidate
       Z_out = Z_candidate
       r_flux = r_candidate
@@ -894,15 +907,15 @@ def _apply_axis_jacobian_safety_fix(source: Path) -> None:
         text = read_text(axis_path)
         marker = "JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1"
         if marker not in text:
-            declaration_old = "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\\n"
+            declaration_old = "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
             declaration_new = (
                 declaration_old
-                + "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\\n"
-                + "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\\n"
-                + "integer :: axis_node_count, axis_node_ref\\n"
+                + "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\n"
+                + "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\n"
+                + "integer :: axis_node_count, axis_node_ref\n"
             )
-            logical_old = "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\\n"
-            logical_new = logical_old + "logical :: axis_nodes_coincident\\n"
+            logical_old = "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
+            logical_new = logical_old + "logical :: axis_nodes_coincident\n"
             if text.count(declaration_old) != 1 or text.count(logical_old) != 1:
                 raise BuildError(
                     "cannot apply axis-node fix: diagnostics/find_axis.f90 local declarations changed"
@@ -978,6 +991,7 @@ if ((axis_node_count .ge. 4) .and. axis_nodes_coincident) then
       ifail = 0
       if (my_id .eq. 0) write(*,'(A,i6,3f14.8)') &
         ' magnetic axis (collapsed axis nodes) : ',i_elm_axis,R_axis,Z_axis,psi_axis
+      deallocate(include_pt, grad_psi)
       return
     enddo
   enddo

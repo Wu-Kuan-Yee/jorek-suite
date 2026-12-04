@@ -77,6 +77,8 @@ enddo""",
             self.assertIn("find_crossing_nearest", crossing)
             self.assertIn("best_t = t_candidate", crossing)
             self.assertIn("r_candidate .lt. -segment_tol", crossing)
+            self.assertIn("use mod_interp, only: interp_RZ", crossing)
+            self.assertIn("residual .gt. crossing_tol", crossing)
             self.assertIn("JOREK_SUITE_CORE_FLUX_CROSSING_V1", grid)
             self.assertIn("if (i .le. n_flux_2) n_piece_try = 1", grid)
             self.assertIn("no valid core flux-surface crossing", grid)
@@ -121,6 +123,17 @@ enddo""",
 
             jorek._apply_core_flux_crossing_fix(root)
             jorek._apply_axis_jacobian_safety_fix(root)
+            first_application = {
+                relative: (root / relative).read_text(encoding="utf-8")
+                for relative in relative_paths
+            }
+            jorek._apply_core_flux_crossing_fix(root)
+            jorek._apply_axis_jacobian_safety_fix(root)
+            second_application = {
+                relative: (root / relative).read_text(encoding="utf-8")
+                for relative in relative_paths
+            }
+            self.assertEqual(first_application, second_application)
 
             crossing = (root / relative_paths[0]).read_text(encoding="utf-8")
             grid = (root / relative_paths[1]).read_text(encoding="utf-8")
