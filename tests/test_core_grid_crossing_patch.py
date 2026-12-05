@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -148,6 +150,105 @@ enddo""",
             self.assertIn("grid_orientation = 0", check)
             self.assertIn("element_orientation .ne. grid_orientation", check)
             self.assertNotIn("JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1", check)
+
+
+    def test_generated_fortran_routine_compiles_with_gfortran(self) -> None:
+        compiler = shutil.which("gfortran")
+        if compiler is None:
+            self.skipTest("gfortran is not installed")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._source_fixture(root)
+            jorek._apply_core_flux_crossing_fix(root)
+
+            crossing = (root / "grids" / "grid_utils" / "find_crossing.f90").read_text(
+                encoding="utf-8"
+            )
+            marker = "! JOREK_SUITE_CORE_CROSSING_SELECTION_V1"
+            self.assertEqual(crossing.count(marker), 1)
+            generated_routine = crossing.split(marker, 1)[1]
+
+            # Compile the exact generated routine against minimal declarations
+            # for JOREK's data types and interpolation interfaces. This catches
+            # Fortran semantic errors (notably case-insensitive name collisions)
+            # that text-based patch assertions cannot detect.
+            stubs = """\
+module data_structure
+  implicit none
+  type :: type_node_list
+    integer :: unused
+  end type type_node_list
+  type :: type_element_list
+    integer :: unused
+  end type type_element_list
+  type :: type_flux_surface
+    integer :: n_pieces
+    integer, allocatable :: elm(:)
+  end type type_flux_surface
+  type :: type_surface_list
+    type(type_flux_surface), allocatable :: flux_surfaces(:)
+  end type type_surface_list
+end module data_structure
+
+module mod_interp
+  use data_structure
+  implicit none
+contains
+  subroutine interp_RZ(node_list, element_list, element_index, radial_param, &
+                       poloidal_param, radial_position, vertical_position)
+    type(type_node_list), intent(in) :: node_list
+    type(type_element_list), intent(in) :: element_list
+    integer, intent(in) :: element_index
+    real*8, intent(in) :: radial_param, poloidal_param
+    real*8, intent(out) :: radial_position, vertical_position
+    radial_position = 0.d0
+    vertical_position = 0.d0
+  end subroutine interp_RZ
+end module mod_interp
+
+subroutine find_crossing_on_surface_piece(node_list, element_list, surface, piece, &
+                                           R_c, Z_c, R_out, Z_out, r_flux, s_flux, &
+                                           t_tht, ifail, gofast)
+  use data_structure
+  implicit none
+  type(type_node_list), intent(in) :: node_list
+  type(type_element_list), intent(in) :: element_list
+  type(type_flux_surface), intent(in) :: surface
+  integer, intent(in) :: piece
+  real*8, intent(inout) :: R_c(4), Z_c(4), R_out, Z_out
+  real*8, intent(inout) :: r_flux, s_flux, t_tht
+  integer, intent(inout) :: ifail
+  logical, intent(in) :: gofast
+  ifail = 1
+end subroutine find_crossing_on_surface_piece
+
+subroutine CUB1D(y1, dy1, y2, dy2, t, value, derivative)
+  implicit none
+  real*8, intent(in) :: y1, dy1, y2, dy2, t
+  real*8, intent(out) :: value, derivative
+  value = 0.d0
+  derivative = 0.d0
+end subroutine CUB1D
+"""
+            source = root / "compile_core_crossing.f90"
+            source.write_text(stubs + marker + generated_routine, encoding="utf-8")
+
+            result = subprocess.run(
+                [compiler, "-fsyntax-only", "-ffree-line-length-none", str(source)],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                result.returncode,
+                0,
+                "gfortran rejected the generated core-crossing routine:\n"
+                + result.stdout
+                + result.stderr,
+            )
+
 
 
 if __name__ == "__main__":

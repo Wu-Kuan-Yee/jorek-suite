@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 10
+SOURCE_COMPATIBILITY_REVISION = 11
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -704,8 +704,8 @@ subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,
   logical,                  intent(in)    :: gofast
 
   integer :: k, ifail_candidate, best_element, candidate_element
-  real*8  :: R_candidate, Z_candidate, r_candidate, s_candidate, t_candidate
-  real*8  :: R_flux, Z_flux, R_line, Z_line, dummy, residual, best_t
+  real*8  :: candidate_R_coord, candidate_Z_coord, candidate_r, candidate_s, candidate_t
+  real*8  :: surface_R, surface_Z, line_R, line_Z, dummy, residual, best_t
   logical :: found
 
   real*8, parameter :: segment_tol = 1.d-5
@@ -725,45 +725,45 @@ subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,
   do k=1,surface_list%flux_surfaces(j_surf)%n_pieces
 
     ifail_candidate = 99
-    R_candidate = 0.d0
-    Z_candidate = 0.d0
-    r_candidate = 0.d0
-    s_candidate = 0.d0
-    t_candidate = 0.d0
+    candidate_R_coord = 0.d0
+    candidate_Z_coord = 0.d0
+    candidate_r = 0.d0
+    candidate_s = 0.d0
+    candidate_t = 0.d0
 
     call find_crossing_on_surface_piece(node_list,element_list,surface_list%flux_surfaces(j_surf), &
-                                        k, R_c,Z_c, R_candidate,Z_candidate, &
-                                        r_candidate,s_candidate,t_candidate,ifail_candidate,gofast)
+                                        k, R_c,Z_c, candidate_R_coord,candidate_Z_coord, &
+                                        candidate_r,candidate_s,candidate_t,ifail_candidate,gofast)
 
     if (ifail_candidate .ne. 0) cycle
 
     ! r_flux/s_flux are local element coordinates. Reject extrapolated roots.
-    if (r_candidate .lt. -segment_tol .or. r_candidate .gt. 1.d0+segment_tol) cycle
-    if (s_candidate .lt. -segment_tol .or. s_candidate .gt. 1.d0+segment_tol) cycle
+    if (candidate_r .lt. -segment_tol .or. candidate_r .gt. 1.d0+segment_tol) cycle
+    if (candidate_s .lt. -segment_tol .or. candidate_s .gt. 1.d0+segment_tol) cycle
 
     ! t_tht parameterises the axis-to-separatrix radial curve.
-    if (t_candidate .lt. -1.d0-segment_tol .or. t_candidate .gt. 1.d0+segment_tol) cycle
+    if (candidate_t .lt. -1.d0-segment_tol .or. candidate_t .gt. 1.d0+segment_tol) cycle
 
     ! The legacy piece solver can also report success when the Newton step is
     ! small even if the two curves have not actually converged. Re-evaluate
     ! both curves at the returned parameters and require the same physical
     ! residual tolerance used by its endpoint test.
     candidate_element = surface_list%flux_surfaces(j_surf)%elm(k)
-    call interp_RZ(node_list,element_list,candidate_element,r_candidate,s_candidate,R_flux,Z_flux)
-    call CUB1D(R_c(1),R_c(2),R_c(3),R_c(4),t_candidate,R_line,dummy)
-    call CUB1D(Z_c(1),Z_c(2),Z_c(3),Z_c(4),t_candidate,Z_line,dummy)
-    residual = sqrt((R_flux-R_line)**2 + (Z_flux-Z_line)**2)
+    call interp_RZ(node_list,element_list,candidate_element,candidate_r,candidate_s,surface_R,surface_Z)
+    call CUB1D(R_c(1),R_c(2),R_c(3),R_c(4),candidate_t,line_R,dummy)
+    call CUB1D(Z_c(1),Z_c(2),Z_c(3),Z_c(4),candidate_t,line_Z,dummy)
+    residual = sqrt((surface_R-line_R)**2 + (surface_Z-line_Z)**2)
     if (residual .gt. crossing_tol) cycle
 
     ! The first endpoint of polar segment 1 is the magnetic axis (t_tht=-1).
-    if (t_candidate .lt. best_t) then
-      best_t = t_candidate
+    if (candidate_t .lt. best_t) then
+      best_t = candidate_t
       best_element = candidate_element
-      R_out = R_candidate
-      Z_out = Z_candidate
-      r_flux = r_candidate
-      s_flux = s_candidate
-      t_tht = t_candidate
+      R_out = candidate_R_coord
+      Z_out = candidate_Z_coord
+      r_flux = candidate_r
+      s_flux = candidate_s
+      t_tht = candidate_t
       found = .true.
     endif
 

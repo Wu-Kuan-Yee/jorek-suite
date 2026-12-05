@@ -142,6 +142,12 @@ stops with the surface and poloidal indices instead of silently falling back
 to an outer segment and connecting a core node to the wrong branch. Open-field
 and divertor paths retain the upstream crossing routine.
 
+The generated routine is compiled by the source-integration CI job with
+GFortran against typed interface stubs. This catches Fortran semantic errors,
+including case-insensitive identifier collisions, that Python text assertions
+cannot detect. Changes to this patch increment the source compatibility
+revision so cached staged source trees are rebuilt.
+
 This fix addresses intersection selection; it does not modify the equilibrium,
 the separatrix, or the supplied wall geometry.
 
