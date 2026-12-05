@@ -77,8 +77,8 @@ enddo""",
 
             self.assertIn("JOREK_SUITE_CORE_CROSSING_SELECTION_V1", crossing)
             self.assertIn("find_crossing_nearest", crossing)
-            self.assertIn("best_t = t_candidate", crossing)
-            self.assertIn("r_candidate .lt. -segment_tol", crossing)
+            self.assertIn("best_t = candidate_t", crossing)
+            self.assertIn("candidate_r .lt. -segment_tol", crossing)
             self.assertIn("use mod_interp, only: interp_RZ", crossing)
             self.assertIn("residual .gt. crossing_tol", crossing)
             self.assertIn("JOREK_SUITE_CORE_FLUX_CROSSING_V1", grid)
