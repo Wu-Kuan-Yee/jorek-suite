@@ -76,7 +76,7 @@ jobs:
           mkdir -p /tmp/jorek-base
           git -C /tmp/jorek-base init
           git -C /tmp/jorek-base remote add origin https://github.com/iterorganization/JOREK.git
-          git -C /tmp/jorek-base fetch --depth 1 origin aa47fd30274c96cf9828fcc5a42d4d0bcc7df7b9
+          git -C /tmp/jorek-base fetch --depth 1 origin fe56eb1d252a579cc27271fde377008ac804f914
           git -C /tmp/jorek-base checkout --detach FETCH_HEAD
       - name: Install CLI package
         run: python -m pip install -e .

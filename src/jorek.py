@@ -62,7 +62,7 @@ def _captured_run(argv: Sequence[str], merge_stderr: bool = False):
         command, result.returncode, combined, result.stderr)
 
 
-SOURCE_COMPATIBILITY_REVISION = 6
+SOURCE_COMPATIBILITY_REVISION = 11
 
 MODEL_RE = re.compile(r"model(\d{3})")
 PROGRAM_RE = re.compile(r"(?im)^\s*program\s+([a-z_][a-z0-9_]*)\s*$")
@@ -626,6 +626,8 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
         if "VAR_t" in text:
             write_text(path, text.replace("VAR_t", "VAR_t_d"))
     _apply_xpoint_intersection_guards(source)
+    _apply_core_flux_crossing_fix(source)
+    _apply_axis_jacobian_safety_fix(source)
     _apply_inside_wall_row_alignment_fix(source)
     _apply_coronal_debug_denormal_fix(source, spec)
     if spec.model == "306":
@@ -648,6 +650,538 @@ def _apply_source_compatibility_fixes(source: Path, spec: VariantSpec) -> None:
             if marker in text:
                 text = text.replace(marker, marker + declaration, 1)
                 write_text(path, text)
+
+
+
+def _apply_core_flux_crossing_fix(source: Path) -> None:
+    """Select the nearest valid intersection for closed core flux surfaces.
+
+    The legacy find_crossing routine returned the first successful surface
+    piece in storage order.  For a ray from the magnetic axis, that is not
+    necessarily the first physical intersection.  The dedicated strict
+    routine scans every piece, rejects extrapolated roots, and selects the
+    crossing nearest the axis along the radial coordinate line.
+
+    The X-point grid uses this strict path only for closed core surfaces.
+    Other open-field-line and divertor paths retain the legacy behaviour.
+    """
+    crossing_path = source / "grids" / "grid_utils" / "find_crossing.f90"
+    if not crossing_path.is_file():
+        return
+
+    crossing_text = read_text(crossing_path)
+    marker = "JOREK_SUITE_CORE_CROSSING_SELECTION_V1"
+    if marker not in crossing_text:
+        if "call find_crossing_on_surface_piece" not in crossing_text:
+            raise BuildError(
+                "cannot apply core-crossing fix: find_crossing.f90 does not "
+                "contain the expected surface-piece solver"
+            )
+        nearest_routine = r"""
+! JOREK_SUITE_CORE_CROSSING_SELECTION_V1
+!
+! For a core flux surface, a radial coordinate line starts at the magnetic
+! axis (t_tht=-1) and proceeds outwards (t_tht=+1).  A ray can intersect a
+! non-star-shaped or numerically distorted contour more than once.  Do not
+! return the first contour piece in storage order: choose the intersection
+! nearest the axis, and reject extrapolated or unconverged intersections.
+subroutine find_crossing_nearest(node_list,element_list,surface_list,j_surf,R_c,Z_c, &
+                                 R_out,Z_out,ielm_flux,r_flux,s_flux,t_tht,ifail,gofast)
+
+  use data_structure
+  use mod_interp, only: interp_RZ
+  implicit none
+
+  type (type_node_list),    intent(in)    :: node_list
+  type (type_element_list), intent(in)    :: element_list
+  type (type_surface_list), intent(in)    :: surface_list
+  integer,                  intent(in)    :: j_surf
+  real*8,                   intent(inout) :: R_c(4), Z_c(4)
+  real*8,                   intent(inout) :: R_out, Z_out
+  integer,                  intent(inout) :: ielm_flux
+  real*8,                   intent(inout) :: r_flux, s_flux, t_tht
+  integer,                  intent(inout) :: ifail
+  logical,                  intent(in)    :: gofast
+
+  integer :: k, ifail_candidate, best_element, candidate_element
+  real*8  :: candidate_R_coord, candidate_Z_coord, candidate_r, candidate_s, candidate_t
+  real*8  :: surface_R, surface_Z, line_R, line_Z, dummy, residual, best_t
+  logical :: found
+
+  real*8, parameter :: segment_tol = 1.d-5
+  real*8, parameter :: crossing_tol = 1.d-6
+
+  found = .false.
+  best_t = 1.d99
+  best_element = 0
+  ifail = 99
+  ielm_flux = 0
+
+  if ((R_c(1) .eq. R_c(3)) .and. (Z_c(1) .eq. Z_c(3))) then
+    ifail = 9
+    return
+  endif
+
+  do k=1,surface_list%flux_surfaces(j_surf)%n_pieces
+
+    ifail_candidate = 99
+    candidate_R_coord = 0.d0
+    candidate_Z_coord = 0.d0
+    candidate_r = 0.d0
+    candidate_s = 0.d0
+    candidate_t = 0.d0
+
+    call find_crossing_on_surface_piece(node_list,element_list,surface_list%flux_surfaces(j_surf), &
+                                        k, R_c,Z_c, candidate_R_coord,candidate_Z_coord, &
+                                        candidate_r,candidate_s,candidate_t,ifail_candidate,gofast)
+
+    if (ifail_candidate .ne. 0) cycle
+
+    ! r_flux/s_flux are local element coordinates. Reject extrapolated roots.
+    if (candidate_r .lt. -segment_tol .or. candidate_r .gt. 1.d0+segment_tol) cycle
+    if (candidate_s .lt. -segment_tol .or. candidate_s .gt. 1.d0+segment_tol) cycle
+
+    ! t_tht parameterises the axis-to-separatrix radial curve.
+    if (candidate_t .lt. -1.d0-segment_tol .or. candidate_t .gt. 1.d0+segment_tol) cycle
+
+    ! The legacy piece solver can also report success when the Newton step is
+    ! small even if the two curves have not actually converged. Re-evaluate
+    ! both curves at the returned parameters and require the same physical
+    ! residual tolerance used by its endpoint test.
+    candidate_element = surface_list%flux_surfaces(j_surf)%elm(k)
+    call interp_RZ(node_list,element_list,candidate_element,candidate_r,candidate_s,surface_R,surface_Z)
+    call CUB1D(R_c(1),R_c(2),R_c(3),R_c(4),candidate_t,line_R,dummy)
+    call CUB1D(Z_c(1),Z_c(2),Z_c(3),Z_c(4),candidate_t,line_Z,dummy)
+    residual = sqrt((surface_R-line_R)**2 + (surface_Z-line_Z)**2)
+    if (residual .gt. crossing_tol) cycle
+
+    ! The first endpoint of polar segment 1 is the magnetic axis (t_tht=-1).
+    if (candidate_t .lt. best_t) then
+      best_t = candidate_t
+      best_element = candidate_element
+      R_out = candidate_R_coord
+      Z_out = candidate_Z_coord
+      r_flux = candidate_r
+      s_flux = candidate_s
+      t_tht = candidate_t
+      found = .true.
+    endif
+
+  enddo
+
+  if (found) then
+    ielm_flux = best_element
+    ifail = 0
+  else
+    ielm_flux = 0
+    ifail = 99
+  endif
+
+  return
+end subroutine find_crossing_nearest
+"""
+        crossing_text = crossing_text.rstrip() + "\n\n" + nearest_routine.strip() + "\n"
+        write_text(crossing_path, crossing_text)
+
+    grid_path = source / "grids" / "grid_xpoint.f90"
+    if not grid_path.is_file():
+        return
+
+    grid_text = read_text(grid_path)
+    grid_marker = "! JOREK_SUITE_CORE_FLUX_CROSSING_V1"
+    if grid_marker in grid_text:
+        return
+
+    declaration_old = (
+        "integer             :: i, j, k, l, m, n_psi, n_flux_2, n_open_2, n_tht_2, n_psi_2, i2, j2\n"
+    )
+    declaration_new = (
+        "integer             :: i, j, k, l, m, n_psi, n_flux_2, n_open_2, n_tht_2, n_psi_2, i2, j2, n_piece_try\n"
+    )
+
+    loop_old = """do i=1,n_flux_2+n_open_2
+
+  do j=1, n_tht_2
+
+    do k=1,n_pieces       ! 3 line pieces per coordinate line
+
+      R_cub1d = (/ R_polar(k,1,j), 3.d0/2.d0 *(R_polar(k,2,j)-R_polar(k,1,j)), &
+                   R_polar(k,4,j), 3.d0/2.d0 *(R_polar(k,4,j)-R_polar(k,3,j))  /)
+      Z_cub1d = (/ Z_polar(k,1,j), 3.d0/2.d0 *(Z_polar(k,2,j)-Z_polar(k,1,j)), &
+                   Z_polar(k,4,j), 3.d0/2.d0 *(Z_polar(k,4,j)-Z_polar(k,3,j)) /)
+
+      call find_crossing(node_list,element_list,flux_list,i,R_cub1d,Z_cub1d, &
+                       RR_new(i+1,j),ZZ_new(i+1,j),ielm_flux(i+1,j),s_flux(i+1,j),t_flux(i+1,j),t_tht(i+1,j),ifail,.false.)
+
+
+      if (ifail .eq. 0) then
+        call interp(node_list,element_list,ielm_flux(i+1,j),1,1,s_flux(i+1,j),t_flux(i+1,j),&
+                    PSg1,dPSg1_dr,dPSg1_ds,dPSg1_drs,dPSg1_drr,dPSg1_dss)
+
+        k_cross(i+1,j) = k
+        exit
+      endif
+
+    enddo
+
+    if (ifail .ne. 0) write(*,*) ' WARNING (1) node not found (1) : ',ifail,i,j
+
+  enddo
+
+enddo"""
+    loop_new = """! JOREK_SUITE_CORE_FLUX_CROSSING_V1
+do i=1,n_flux_2+n_open_2
+
+  do j=1, n_tht_2
+
+    ! Closed core surfaces must intersect the axis-to-separatrix segment.
+    ! Do not silently fall through to an outer polar segment if that crossing
+    ! cannot be found: doing so can connect a core node to the opposite side.
+    n_piece_try = n_pieces
+    if (i .le. n_flux_2) n_piece_try = 1
+
+    do k=1,n_piece_try
+
+      R_cub1d = (/ R_polar(k,1,j), 3.d0/2.d0 *(R_polar(k,2,j)-R_polar(k,1,j)), &
+                   R_polar(k,4,j), 3.d0/2.d0 *(R_polar(k,4,j)-R_polar(k,3,j))  /)
+      Z_cub1d = (/ Z_polar(k,1,j), 3.d0/2.d0 *(Z_polar(k,2,j)-Z_polar(k,1,j)), &
+                   Z_polar(k,4,j), 3.d0/2.d0 *(Z_polar(k,4,j)-Z_polar(k,3,j)) /)
+
+      if (i .le. n_flux_2) then
+        call find_crossing_nearest(node_list,element_list,flux_list,i,R_cub1d,Z_cub1d, &
+                       RR_new(i+1,j),ZZ_new(i+1,j),ielm_flux(i+1,j),s_flux(i+1,j),t_flux(i+1,j),t_tht(i+1,j),ifail,.false.)
+      else
+        call find_crossing(node_list,element_list,flux_list,i,R_cub1d,Z_cub1d, &
+                       RR_new(i+1,j),ZZ_new(i+1,j),ielm_flux(i+1,j),s_flux(i+1,j),t_flux(i+1,j),t_tht(i+1,j),ifail,.false.)
+      endif
+
+      if (ifail .eq. 0) then
+        call interp(node_list,element_list,ielm_flux(i+1,j),1,1,s_flux(i+1,j),t_flux(i+1,j),&
+                    PSg1,dPSg1_dr,dPSg1_ds,dPSg1_drs,dPSg1_drr,dPSg1_dss)
+
+        k_cross(i+1,j) = k
+        exit
+      endif
+
+    enddo
+
+    if (ifail .ne. 0) then
+      if (i .le. n_flux_2) then
+        write(*,*) ' ERROR in grid_xpoint: no valid core flux-surface crossing: ',i,j,ifail
+        stop
+      else
+        write(*,*) ' WARNING (1) node not found (1) : ',ifail,i,j
+      endif
+    endif
+
+  enddo
+
+enddo"""
+    if declaration_old not in grid_text or grid_text.count(declaration_old) != 1:
+        raise BuildError(
+            "cannot apply core-crossing fix: grids/grid_xpoint.f90 declaration block changed"
+        )
+    if loop_old not in grid_text or grid_text.count(loop_old) != 1:
+        raise BuildError(
+            "cannot apply core-crossing fix: grids/grid_xpoint.f90 core crossing loop changed"
+        )
+
+    grid_text = grid_text.replace(declaration_old, declaration_new, 1)
+    grid_text = grid_text.replace(loop_old, loop_new, 1)
+    write_text(grid_path, grid_text)
+
+
+
+
+def _apply_axis_jacobian_safety_fix(source: Path) -> None:
+    """Recognise the collapsed axis and reject saddle points as magnetic axes.
+
+    On a flux-aligned grid, all nodes on the magnetic axis are explicitly
+    marked and geometrically collapsed to one point.  Use that construction
+    directly instead of running a gradient search on the singular axis ring.
+    On non-collapsed grids, accept a Newton stationary point only when its
+    Hessian is definite; a saddle point is not a magnetic axis.
+    """
+    axis_path = source / "diagnostics" / "find_axis.f90"
+    if axis_path.is_file():
+        text = read_text(axis_path)
+        marker = "JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1"
+        if marker not in text:
+            declaration_old = "real*8  :: x(2), s, t, xerr, ferr, s_axis_init, t_axis_init\n"
+            declaration_new = (
+                declaration_old
+                + "real*8  :: axis_node_R, axis_node_Z, axis_node_psi, axis_tol, psi_tol\n"
+                + "real*8  :: det_hessian, hessian_scale, coord_jacobian, grad_tol\n"
+                + "integer :: axis_node_count, axis_node_ref\n"
+            )
+            logical_old = "logical :: found_axis, axis_in_rst_file, restarting_now, GS_equil_phase\n"
+            logical_new = logical_old + "logical :: axis_nodes_coincident\n"
+            if text.count(declaration_old) != 1 or text.count(logical_old) != 1:
+                raise BuildError(
+                    "cannot apply axis-node fix: diagnostics/find_axis.f90 local declarations changed"
+                )
+            text = text.replace(declaration_old, declaration_new, 1)
+            text = text.replace(logical_old, logical_new, 1)
+
+            init_anchor = (
+                "ifail        = 1\n"
+                "ij_axis      = 1 \n"
+                "psi_axis     = 1.d20\n"
+            )
+            axis_node_block = r"""
+! JOREK_SUITE_AXIS_NODE_AND_EXTREMUM_CHECK_V1
+! A flux-aligned grid represents the magnetic axis by coincident axis_node
+! vertices.  The coordinate map is singular at that collapsed ring, so a
+! Newton search in element coordinates can converge to a nearby saddle.
+axis_node_ref = 0
+axis_node_count = 0
+axis_nodes_coincident = .true.
+axis_node_R = 0.d0
+axis_node_Z = 0.d0
+axis_node_psi = 0.d0
+axis_tol = 1.d-10
+psi_tol = 1.d-12
+
+do i=1,node_list%n_nodes
+  if (.not. node_list%node(i)%axis_node) cycle
+  if (.not. allocated(node_list%node(i)%values)) then
+    axis_nodes_coincident = .false.
+    exit
+  endif
+
+  axis_node_count = axis_node_count + 1
+  if (axis_node_ref .eq. 0) then
+    axis_node_ref = i
+    axis_node_R = node_list%node(i)%x(1,1,1)
+    axis_node_Z = node_list%node(i)%x(1,1,2)
+    axis_node_psi = node_list%node(i)%values(1,1,1)
+    axis_tol = 1.d-10 * max(1.d0,abs(axis_node_R),abs(axis_node_Z))
+    psi_tol = 1.d-12 * max(1.d0,abs(axis_node_psi))
+  else
+    if (abs(node_list%node(i)%x(1,1,1)-axis_node_R) .gt. axis_tol) axis_nodes_coincident = .false.
+    if (abs(node_list%node(i)%x(1,1,2)-axis_node_Z) .gt. axis_tol) axis_nodes_coincident = .false.
+    if (abs(node_list%node(i)%values(1,1,1)-axis_node_psi) .gt. psi_tol) axis_nodes_coincident = .false.
+  endif
+enddo
+
+if ((axis_node_count .ge. 4) .and. axis_nodes_coincident) then
+  do i=1,element_list%n_elements
+    do iv=1,4
+      if (element_list%element(i)%vertex(iv) .ne. axis_node_ref) cycle
+
+      i_elm_axis = i
+      select case (iv)
+      case (1)
+        s_axis = 0.d0
+        t_axis = 0.d0
+      case (2)
+        s_axis = 1.d0
+        t_axis = 0.d0
+      case (3)
+        s_axis = 1.d0
+        t_axis = 1.d0
+      case (4)
+        s_axis = 0.d0
+        t_axis = 1.d0
+      end select
+
+      R_axis = axis_node_R
+      Z_axis = axis_node_Z
+      psi_axis = axis_node_psi
+      ifail = 0
+      if (my_id .eq. 0) write(*,'(A,i6,3f14.8)') &
+        ' magnetic axis (collapsed axis nodes) : ',i_elm_axis,R_axis,Z_axis,psi_axis
+      deallocate(include_pt, grad_psi)
+      return
+    enddo
+  enddo
+endif
+"""
+            if init_anchor not in text or text.count(init_anchor) != 1:
+                raise BuildError(
+                    "cannot apply axis-node fix: diagnostics/find_axis.f90 initialisation block changed"
+                )
+            text = text.replace(init_anchor, init_anchor + axis_node_block, 1)
+
+            candidate_old = """  if (ifail .ne. 0 ) then      ! --- if Newton's method failed, exclude element in next search
+    include_pt(i_elm_axis,:,:) = .false.
+  else
+    found_axis = .true.
+    s_axis     = s
+    t_axis     = t
+    exit
+  endif"""
+            candidate_new = """  if (ifail .ne. 0 ) then      ! --- If Newton's method failed, exclude element in next search
+    include_pt(i_elm_axis,:,:) = .false.
+  else
+    ! A stationary saddle is an X-point, not a magnetic axis.  At a true
+    ! extremum the Hessian determinant in (s,t) is positive; its sign is
+    ! invariant under a nonsingular coordinate transformation.
+    call interp(node_list,element_list,i_elm_axis,1,1,s,t,P,P_s,P_t,P_st,P_ss,P_tt)
+    call interp_RZ(node_list,element_list,i_elm_axis,s,t,R,R_s,R_t,Z,Z_s,Z_t)
+    coord_jacobian = R_s*Z_t - R_t*Z_s
+    det_hessian = P_ss*P_tt - P_st*P_st
+    hessian_scale = max(abs(P_ss*P_tt),P_st*P_st)
+    grad_tol = 1.d-12 * max(1.d0,abs(P))
+
+    if ((abs(P_s)+abs(P_t) .le. grad_tol) .and. (abs(coord_jacobian) .gt. 1.d-20) .and. &
+        (hessian_scale .gt. tiny(1.d0)) .and. &
+        (det_hessian .gt. 100.d0*epsilon(1.d0)*hessian_scale)) then
+      found_axis = .true.
+      s_axis     = s
+      t_axis     = t
+      exit
+    else
+      ! Exclude this Gaussian starting point only: another point in the same
+      ! element may converge to the actual extremum.
+      include_pt(i_elm_axis,min_indices(2),min_indices(3)) = .false.
+      ifail = 1
+    endif
+  endif"""
+            if candidate_old not in text or text.count(candidate_old) != 1:
+                raise BuildError(
+                    "cannot apply extremum check: diagnostics/find_axis.f90 Newton result block changed"
+                )
+            text = text.replace(candidate_old, candidate_new, 1)
+
+            fallback_old = """if (.not. found_axis) then    ! --- if all the attempts to find axis failed, the axis is the initial solution
+  s_axis     = s_axis_init
+  t_axis     = t_axis_init
+  i_elm_axis = i_elm_axis_init
+endif"""
+            fallback_new = """if (.not. found_axis) then    ! --- if all the attempts to find axis failed, the axis is the initial solution
+  s_axis     = s_axis_init
+  t_axis     = t_axis_init
+  i_elm_axis = i_elm_axis_init
+  ifail      = 1
+endif"""
+            if fallback_old not in text or text.count(fallback_old) != 1:
+                raise BuildError(
+                    "cannot apply extremum check: diagnostics/find_axis.f90 fallback block changed"
+                )
+            text = text.replace(fallback_old, fallback_new, 1)
+            write_text(axis_path, text)
+
+    grid_path = source / "grids" / "grid_xpoint.f90"
+    if grid_path.is_file():
+        text = read_text(grid_path)
+        marker = "! JOREK_SUITE_AXIS_CALL_STATUS_V1"
+        if marker not in text:
+            declaration_old = (
+                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\n"
+            )
+            declaration_new = (
+                "integer             :: i_elm_axis, i_elm_xpoint(2), i_elm_find(8), i_sep, i_max, i_find, npl, ifail\n"
+                "integer             :: ifail_axis, ifail_xpoint\n"
+            )
+            if declaration_old not in text or text.count(declaration_old) != 1:
+                raise BuildError(
+                    "cannot apply axis-call status fix: grids/grid_xpoint.f90 error-code declaration changed"
+                )
+
+            call_old = (
+                "call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail)\n"
+                "\n"
+                "call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail)"
+            )
+            call_start_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
+call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail_axis)
+if (ifail_axis .ne. 0) then
+  write(*,*) ' WARNING in grid_xpoint: initial magnetic-axis search did not converge'
+  write(*,*) '          fallback will be checked after grid construction'
+endif
+call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail_xpoint)"""
+            call_end_new = """! JOREK_SUITE_AXIS_CALL_STATUS_V1
+call find_axis(my_id,node_list,element_list,psi_axis,R_axis,Z_axis,i_elm_axis,s_axis,t_axis,ifail_axis)
+if (ifail_axis .ne. 0) then
+  write(*,*) ' ERROR in grid_xpoint: final grid has no verified collapsed magnetic axis'
+  stop
+endif
+call find_xpoint(my_id,node_list,element_list,psi_xpoint,R_xpoint,Z_xpoint,i_elm_xpoint,s_xpoint,t_xpoint,xcase,ifail_xpoint)"""
+
+            if declaration_old not in text or text.count(call_old) != 2:
+                raise BuildError(
+                    "cannot apply axis-call status fix: grids/grid_xpoint.f90 axis/X-point call pairs changed"
+                )
+            text = text.replace(declaration_old, declaration_new, 1)
+            text = text.replace(call_old, call_start_new, 1)
+            text = text.replace(call_old, call_end_new, 1)
+            write_text(grid_path, text)
+
+    check_path = source / "grids" / "grid_utils" / "check_grid.f90"
+    if check_path.is_file():
+        text = read_text(check_path)
+        marker = "JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2"
+        if marker not in text:
+            declaration_old = "integer             :: ielm, ivert, idof, ms, mt\n"
+            declaration_new = declaration_old + "integer             :: grid_orientation, element_orientation\n"
+            if text.count(declaration_old) != 1:
+                raise BuildError(
+                    "cannot apply Jacobian-orientation fix: check_grid.f90 local declarations changed"
+                )
+            if "integer             :: grid_orientation, element_orientation" not in text:
+                text = text.replace(declaration_old, declaration_new, 1)
+
+            init_old = "problem_found = .false.\n"
+            init_new = init_old + "grid_orientation = 0\n"
+            if text.count(init_old) != 1:
+                raise BuildError(
+                    "cannot apply Jacobian-orientation fix: check_grid.f90 initialisation changed"
+                )
+            if "grid_orientation = 0" not in text:
+                text = text.replace(init_old, init_new, 1)
+
+            legacy = """  ! JOREK_SUITE_NONPOSITIVE_JACOBIAN_CHECK_V1
+  ! The generated grid has positive orientation; an element with an
+  ! everywhere-negative Jacobian is inverted even if no sign change occurs.
+  if ( xjac_min .le. 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian is non-positive or changes sign inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  end if"""
+            original = """  if ( xjac_min * xjac_max < 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  end if"""
+            replacement = """  ! JOREK_SUITE_JACOBIAN_ORIENTATION_CONSISTENCY_V2
+  ! Either global orientation is acceptable, but every element must have a
+  ! nonzero Jacobian with the same orientation as the rest of the mesh.
+  if ( xjac_min * xjac_max < 0.d0 ) then
+    write(*,*) 'ERROR in check_grid: Jacobian changes sign inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  elseif (xjac_min .le. 0.d0 .and. xjac_max .ge. 0.d0) then
+    write(*,*) 'ERROR in check_grid: Jacobian vanishes inside element!'
+    write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+    write(*,*) xjac_min, xjac_max
+    problem_found = .true.
+  else
+    element_orientation = 1
+    if (xjac_max .lt. 0.d0) element_orientation = -1
+
+    if (grid_orientation .eq. 0) then
+      grid_orientation = element_orientation
+    elseif (element_orientation .ne. grid_orientation) then
+      write(*,*) 'ERROR in check_grid: element orientation differs from the rest of the mesh!'
+      write(*,'(1x,a,i7,a,f9.4,a,f9.4)') 'Element ', ielm, ' near R=',x_g, ' Z=', y_g
+      write(*,*) xjac_min, xjac_max
+      problem_found = .true.
+    endif
+  endif"""
+            if legacy in text:
+                text = text.replace(legacy, replacement, 1)
+            elif original in text:
+                text = text.replace(original, replacement, 1)
+            else:
+                raise BuildError(
+                    "cannot apply Jacobian-orientation fix: check_grid.f90 Jacobian condition changed"
+                )
+            write_text(check_path, text)
+
 
 def _apply_inside_wall_row_alignment_fix(source: Path) -> None:
     """Keep wall-grid row connections inside the available node ranges.
